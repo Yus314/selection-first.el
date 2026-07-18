@@ -72,56 +72,90 @@
 (defun selection-batch-org--after-load (&rest _)
   "Install the adapter when `org-indent' finishes loading."
   (when (featurep 'org-indent)
-    (remove-hook 'after-load-functions #'selection-batch-org--after-load)
     (selection-batch-org--install)))
 
 (defun selection-batch-org--install ()
   "Install the narrow Org indentation compatibility advice once."
-  (remove-hook 'after-load-functions #'selection-batch-org--after-load)
-  (unless (advice-member-p #'selection-batch-org--refresh-around
-                           'org-indent-refresh-maybe)
-    (let ((existing (selection-batch-org--existing-advices)))
-      (if existing
-          (progn
-            (setq selection-batch-org--disabled-reason
-                  (format "pre-existing advice: %S" existing))
-            (display-warning
-             'selection-batch-org
-             (concat "Org transactional insertion adapter disabled: "
-                     selection-batch-org--disabled-reason)
-             :warning))
-        (setq selection-batch-org--raw-refresh-function
-              (symbol-function 'org-indent-refresh-maybe)
-              selection-batch-org--disabled-reason nil)
-        (setq selection-batch-org--adapter
-              (selection-batch--register-property-adapter
-               selection-batch-org--raw-refresh-function
-               #'selection-batch-org--rollback-refresh
-               #'selection-batch-org--validate))
-        (condition-case err
-            (advice-add 'org-indent-refresh-maybe :around
-                        #'selection-batch-org--refresh-around)
-          (error
-           (selection-batch--unregister-property-adapter
-            selection-batch-org--adapter)
-           (setq selection-batch-org--adapter nil
-                 selection-batch-org--raw-refresh-function nil)
-           (signal (car err) (cdr err))))))))
+  (unless (and (advice-member-p #'selection-batch-org--refresh-around
+                                'org-indent-refresh-maybe)
+               selection-batch-org--adapter
+               (memq selection-batch-org--adapter
+                     selection-batch--property-adapters))
+    (selection-batch--ensure-property-adapters-mutable)
+    (let ((old-hook (copy-sequence after-load-functions))
+          (old-registry (copy-sequence selection-batch--property-adapters))
+          (old-definition (symbol-function 'org-indent-refresh-maybe))
+          (old-adapter selection-batch-org--adapter)
+          (old-raw selection-batch-org--raw-refresh-function)
+          (old-reason selection-batch-org--disabled-reason)
+          completed)
+      (unwind-protect
+          (let ((existing (selection-batch-org--existing-advices)))
+            (if existing
+                (progn
+                  (setq selection-batch-org--disabled-reason
+                        (format "pre-existing advice: %S" existing))
+                  (remove-hook 'after-load-functions
+                               #'selection-batch-org--after-load)
+                  (display-warning
+                   'selection-batch-org
+                   (concat "Org transactional insertion adapter disabled: "
+                           selection-batch-org--disabled-reason)
+                   :warning))
+              (setq selection-batch-org--raw-refresh-function
+                    (symbol-function 'org-indent-refresh-maybe)
+                    selection-batch-org--disabled-reason nil)
+              (setq selection-batch-org--adapter
+                    (selection-batch--register-property-adapter
+                     selection-batch-org--raw-refresh-function
+                     #'selection-batch-org--rollback-refresh
+                     #'selection-batch-org--validate))
+              (advice-add 'org-indent-refresh-maybe :around
+                          #'selection-batch-org--refresh-around)
+              (remove-hook 'after-load-functions
+                           #'selection-batch-org--after-load))
+            (setq completed t))
+        (unless completed
+          ;; Restore exact captured state for error, quit, or `throw'.
+          (setq after-load-functions old-hook
+                selection-batch--property-adapters old-registry
+                selection-batch-org--adapter old-adapter
+                selection-batch-org--raw-refresh-function old-raw
+                selection-batch-org--disabled-reason old-reason)
+          (fset 'org-indent-refresh-maybe old-definition))))))
 
 (defun selection-batch-org-unload-function ()
   "Remove Org compatibility advice before unloading this feature."
-  (remove-hook 'after-load-functions #'selection-batch-org--after-load)
-  (when (advice-member-p #'selection-batch-org--refresh-around
-                         'org-indent-refresh-maybe)
-    (advice-remove 'org-indent-refresh-maybe
-                   #'selection-batch-org--refresh-around))
-  (when selection-batch-org--adapter
-    (selection-batch--unregister-property-adapter
-     selection-batch-org--adapter))
-  (setq selection-batch-org--raw-refresh-function nil
-        selection-batch-org--adapter nil
-        selection-batch-org--disabled-reason nil)
-  nil)
+  (selection-batch--ensure-property-adapters-mutable)
+  (let ((old-hook (copy-sequence after-load-functions))
+        (old-registry (copy-sequence selection-batch--property-adapters))
+        (old-definition (symbol-function 'org-indent-refresh-maybe))
+        (old-adapter selection-batch-org--adapter)
+        (old-raw selection-batch-org--raw-refresh-function)
+        (old-reason selection-batch-org--disabled-reason)
+        completed)
+    (unwind-protect
+        (progn
+          (remove-hook 'after-load-functions #'selection-batch-org--after-load)
+          (when (advice-member-p #'selection-batch-org--refresh-around
+                                 'org-indent-refresh-maybe)
+            (advice-remove 'org-indent-refresh-maybe
+                           #'selection-batch-org--refresh-around))
+          (when selection-batch-org--adapter
+            (selection-batch--unregister-property-adapter
+             selection-batch-org--adapter))
+          (setq selection-batch-org--raw-refresh-function nil
+                selection-batch-org--adapter nil
+                selection-batch-org--disabled-reason nil)
+          (setq completed t)
+          nil)
+      (unless completed
+        (setq after-load-functions old-hook
+              selection-batch--property-adapters old-registry
+              selection-batch-org--adapter old-adapter
+              selection-batch-org--raw-refresh-function old-raw
+              selection-batch-org--disabled-reason old-reason)
+        (fset 'org-indent-refresh-maybe old-definition)))))
 
 (if (featurep 'org-indent)
     (selection-batch-org--install)

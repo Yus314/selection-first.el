@@ -493,11 +493,18 @@ Return PLAN without modifying text, markers, globals, history, or views."
 (defvar selection-batch--property-adapters nil
   "Registered trusted property-refresh capabilities.")
 
+(defvar selection-batch--plan-application-active nil
+  "Non-nil throughout a selection plan application lifecycle.")
+
+(defun selection-batch--ensure-property-adapters-mutable ()
+  "Reject property-adapter mutation during plan application."
+  (when selection-batch--plan-application-active
+    (error "Cannot mutate property adapters during plan application")))
+
 (defun selection-batch--register-property-adapter
     (function rollback &optional validator)
   "Register exact FUNCTION with ROLLBACK and optional VALIDATOR capability."
-  (when selection-batch--change-ledger
-    (error "Cannot register a property adapter during plan application"))
+  (selection-batch--ensure-property-adapters-mutable)
   (unless (functionp function)
     (signal 'wrong-type-argument (list 'functionp function)))
   (unless (functionp rollback)
@@ -512,6 +519,7 @@ Return PLAN without modifying text, markers, globals, history, or views."
 
 (defun selection-batch--unregister-property-adapter (adapter)
   "Revoke trusted property-refresh capability ADAPTER."
+  (selection-batch--ensure-property-adapters-mutable)
   (setq selection-batch--property-adapters
         (delq adapter selection-batch--property-adapters)))
 
@@ -585,6 +593,7 @@ ordinary change hooks cannot nominate arbitrary functions during a plan."
                     'after-hooks)))
       (apply function arguments)
     (let ((buffer (current-buffer))
+          (ledger selection-batch--change-ledger)
           (narrowing (cons (point-min) (point-max)))
           (modified-p (buffer-modified-p))
           (undo-list buffer-undo-list)
@@ -604,20 +613,25 @@ ordinary change hooks cannot nominate arbitrary functions during a plan."
       (cl-pushnew (selection-batch--property-adapter-rollback adapter)
                   selection-batch--trusted-property-rollbacks
                   :test #'eq)
-      (prog1 (apply function arguments)
-        (unless (and (eq buffer (current-buffer))
-                     (eq (plist-get selection-batch--change-ledger :phase)
-                         'after-hooks)
-                     (equal narrowing (cons (point-min) (point-max)))
-                     (= chars-tick (buffer-chars-modified-tick))
-                     (eq undo-list buffer-undo-list)
-                     (equal modified-p (buffer-modified-p)))
-          (error "Trusted property refresh changed protected state"))
+      (prog1
+          (save-current-buffer
+            (unwind-protect
+                (apply function arguments)
+              (unless (and (eq buffer (current-buffer))
+                           (buffer-live-p buffer)
+                           (with-current-buffer buffer
+                             (and (eq ledger selection-batch--change-ledger)
+                                  (eq (plist-get ledger :phase) 'after-hooks)
+                                  (equal narrowing
+                                         (cons (point-min) (point-max)))
+                                  (= chars-tick (buffer-chars-modified-tick))
+                                  (eq undo-list buffer-undo-list)
+                                  (equal modified-p (buffer-modified-p)))))
+                (error "Trusted property refresh changed protected state"))))
         ;; Approve only the property tick produced by this exact wrapper.
         ;; Any silent mutation in an earlier or later ordinary hook remains
         ;; visible to this wrapper or the trailing ledger sentinel.
-        (setf (plist-get selection-batch--change-ledger :modified-tick)
-              (buffer-modified-tick))))))
+        (setf (plist-get ledger :modified-tick) (buffer-modified-tick))))))
 
 (defun selection-batch--change-ledger-after-last (&rest _)
   "Close a notification after every ordinary after-change hook has run."
@@ -792,9 +806,10 @@ package state from copied values.  Command hooks are never replayed."
     ;; useful lifecycle error even after an outer primitive changed text.
     (when (eq (selection-batch--session-state session) 'applying)
       (user-error "A selection plan is already being applied"))
-    (selection-batch-validate-plan plan)
-    (selection-batch--validate-property-adapters)
-    (let* ((before (selection-batch-current-snapshot))
+    (let ((selection-batch--plan-application-active t))
+      (selection-batch-validate-plan plan)
+      (selection-batch--validate-property-adapters)
+      (let* ((before (selection-batch-current-snapshot))
            (old-live (selection-batch--session-selections session))
            (old-primary (selection-batch--plan-copy-value
                          (selection-batch--session-primary-id session)))
@@ -820,10 +835,64 @@ package state from copied values.  Command hooks are never replayed."
            (future-recipe
             (selection-batch--apply-update
              selection-batch-last-recipe (selection-batch--plan-recipe plan)))
-           condition)
+           condition completed compensation-attempted result
+           (restore
+            (lambda ()
+              (let (restoration-error)
+                (condition-case err
+                    (progn
+                      (when (and (selection-batch--session-selections session)
+                                 (not (eq (selection-batch--session-selections
+                                           session)
+                                          old-live)))
+                        (selection-batch--detach-selections
+                         (selection-batch--session-selections session)))
+                      (selection-batch--restore-live-markers
+                       session before old-live)
+                      (setf (selection-batch--session-history session) old-history
+                            (selection-batch--session-redo session) old-redo
+                            (selection-batch--session-generation session)
+                            old-generation
+                            (selection-batch--session-state session) old-state
+                            (selection-batch--session-primary-id session)
+                            old-primary)
+                      (selection-batch--restore-watched-global
+                       'selection-batch-register old-register)
+                      (selection-batch--restore-watched-global
+                       'selection-batch-last-recipe old-recipe)
+                      (setq selection-batch--view-refresh-function old-refresh
+                            selection-batch--view-destroy-function old-destroy)
+                      (selection-batch--run-trusted-property-rollbacks)
+                      (when (functionp old-refresh)
+                        (funcall old-refresh session)))
+                  ((error quit) (setq restoration-error err)))
+                restoration-error)))
+           (compensate
+            (lambda ()
+              (let (returned restoration-error)
+                (unwind-protect
+                    (progn
+                      (setq restoration-error (funcall restore)
+                            returned t)
+                      restoration-error)
+                  (unless returned
+                    ;; Publish the fail-closed state before invoking any
+                    ;; potentially hostile teardown callback.  Direct marker
+                    ;; detachment also makes the abandoned session unusable if
+                    ;; callback cleanup itself exits nonlocally.
+                    (setq selection-batch--session nil)
+                    (selection-batch--detach-selections
+                     (selection-batch--session-selections session))
+                    (unwind-protect
+                        (ignore-errors
+                          (selection-batch--cleanup session nil t))
+                      (error "Plan compensation exited nonlocally"))))))))
       (undo-boundary)
-      (condition-case err
-          (atomic-change-group
+      (unwind-protect
+          (progn
+            (condition-case err
+                (setq result
+                      (atomic-change-group
             (setf (selection-batch--session-state session) 'applying)
             ;; Original-coordinate edits must not pay for shifting every
             ;; secondary marker and overlay after every primitive mutation.
@@ -866,43 +935,41 @@ package state from copied values.  Command hooks are never replayed."
             (setf (selection-batch--session-history session) nil
                   (selection-batch--session-redo session) nil
                   (selection-batch--session-state session) 'set)
-            (selection-batch--commit-watched-globals
-             future-register future-recipe)
-            (selection-batch--detach-selections old-live))
-        ((error quit) (setq condition err)))
-      (if condition
-          (let (restoration-error)
-            ;; `atomic-change-group' has aborted before this handler continues.
-            (condition-case restore
-                (progn
-                  (when (and (selection-batch--session-selections session)
-                             (not (eq (selection-batch--session-selections session)
-                                      old-live)))
+                        (selection-batch--commit-watched-globals
+                         future-register future-recipe)
+                        (selection-batch--detach-selections old-live)
+                        ;; These operations can run hooks or validate live
+                        ;; state, so they must precede transaction commit.
+                        (undo-boundary)
+                        (selection-batch-current-snapshot))
+                      completed t)
+              ((error quit) (setq condition err)))
+            (if condition
+                (let ((restoration-error
+                       (progn
+                         (setq compensation-attempted t)
+                         (funcall compensate))))
+                  (when restoration-error
+                    (setq selection-batch--session nil)
                     (selection-batch--detach-selections
-                     (selection-batch--session-selections session)))
-                  (selection-batch--restore-live-markers session before old-live)
-                  (setf (selection-batch--session-history session) old-history
-                        (selection-batch--session-redo session) old-redo
-                        (selection-batch--session-generation session) old-generation
-                        (selection-batch--session-state session) old-state
-                        (selection-batch--session-primary-id session) old-primary)
-                  (selection-batch--restore-watched-global
-                   'selection-batch-register old-register)
-                  (selection-batch--restore-watched-global
-                   'selection-batch-last-recipe old-recipe)
-                  (setq selection-batch--view-refresh-function old-refresh
-                        selection-batch--view-destroy-function old-destroy)
-                  (selection-batch--run-trusted-property-rollbacks)
-                  (when (functionp old-refresh) (funcall old-refresh session)))
-              ((error quit) (setq restoration-error restore)))
+                     (selection-batch--session-selections session))
+                    (ignore-errors (selection-batch--cleanup session nil t))
+                    (error "Plan failed (%S); compensation failed (%S)"
+                           condition restoration-error))
+                  (signal (car condition) (cdr condition)))
+              result))
+        ;; This cleanup also runs for a clean `throw', after the atomic change
+        ;; group has restored text but before the original throw propagates.
+        (unless (or completed compensation-attempted)
+          (setq compensation-attempted t)
+          (let ((restoration-error (funcall compensate)))
             (when restoration-error
-              (ignore-errors (selection-batch--cleanup session nil t))
               (setq selection-batch--session nil)
-              (error "Plan failed (%S); compensation failed (%S)"
-                     condition restoration-error))
-            (signal (car condition) (cdr condition)))
-        (undo-boundary)
-        (selection-batch-current-snapshot)))))
+              (selection-batch--detach-selections
+               (selection-batch--session-selections session))
+              (ignore-errors (selection-batch--cleanup session nil t))
+              (error "Plan compensation failed during nonlocal exit (%S)"
+                     restoration-error)))))))))
 
 (provide 'selection-batch-plan)
 ;;; selection-batch-plan.el ends here

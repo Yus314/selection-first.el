@@ -712,6 +712,127 @@
   (should (advice-member-p #'selection-batch-org--refresh-around
                            'org-indent-refresh-maybe)))
 
+(ert-deftest selection-first-org-indent-unload-is-atomic-during-apply ()
+  (require 'org-indent)
+  (selection-batch-org--install)
+  (let ((hook-before (copy-sequence after-load-functions))
+        (registry-before (copy-sequence selection-batch--property-adapters))
+        (adapter-before selection-batch-org--adapter)
+        (raw-before selection-batch-org--raw-refresh-function)
+        (reason-before selection-batch-org--disabled-reason))
+    (let ((selection-batch--plan-application-active t))
+      (should-error (selection-batch-org-unload-function) :type 'error))
+    (should (equal hook-before after-load-functions))
+    (should (equal registry-before selection-batch--property-adapters))
+    (should (eq adapter-before selection-batch-org--adapter))
+    (should (eq raw-before selection-batch-org--raw-refresh-function))
+    (should (equal reason-before selection-batch-org--disabled-reason))
+    (should (advice-member-p #'selection-batch-org--refresh-around
+                             'org-indent-refresh-maybe))))
+
+(ert-deftest selection-first-org-indent-deferred-install-retries-cleanly ()
+  (let ((installed selection-batch-org--adapter))
+    (unwind-protect
+        (progn
+          (advice-remove 'org-indent-refresh-maybe
+                         #'selection-batch-org--refresh-around)
+          (selection-batch--unregister-property-adapter installed)
+          (setq selection-batch-org--adapter nil
+                selection-batch-org--raw-refresh-function nil)
+          (add-hook 'after-load-functions #'selection-batch-org--after-load)
+          (let ((selection-batch--plan-application-active t))
+            (should-error (selection-batch-org--after-load) :type 'error))
+          (should (memq #'selection-batch-org--after-load after-load-functions))
+          (should-not selection-batch-org--adapter)
+          (should-not selection-batch-org--raw-refresh-function)
+          (should-not (advice-member-p #'selection-batch-org--refresh-around
+                                       'org-indent-refresh-maybe))
+          (selection-batch-org--after-load)
+          (should selection-batch-org--adapter)
+          (should (memq selection-batch-org--adapter
+                        selection-batch--property-adapters))
+          (should (advice-member-p #'selection-batch-org--refresh-around
+                                   'org-indent-refresh-maybe))
+          (should-not (memq #'selection-batch-org--after-load
+                            after-load-functions)))
+      (unless selection-batch-org--adapter
+        (selection-batch-org--install)))))
+
+(defun selection-first-test--org-adapter-state ()
+  "Capture every mutable part of the Org adapter lifecycle."
+  (list (copy-sequence after-load-functions)
+        (copy-sequence selection-batch--property-adapters)
+        (symbol-function 'org-indent-refresh-maybe)
+        selection-batch-org--adapter
+        selection-batch-org--raw-refresh-function
+        selection-batch-org--disabled-reason))
+
+(ert-deftest selection-first-org-indent-install-rolls-back-late-registration-error ()
+  (let ((installed selection-batch-org--adapter))
+    (unwind-protect
+        (progn
+          (advice-remove 'org-indent-refresh-maybe
+                         #'selection-batch-org--refresh-around)
+          (selection-batch--unregister-property-adapter installed)
+          (setq selection-batch-org--adapter nil
+                selection-batch-org--raw-refresh-function nil)
+          (add-hook 'after-load-functions #'selection-batch-org--after-load)
+          (let ((before (selection-first-test--org-adapter-state))
+                (register (symbol-function
+                           'selection-batch--register-property-adapter)))
+            (cl-letf (((symbol-function 'selection-batch--register-property-adapter)
+                       (lambda (&rest arguments)
+                         (apply register arguments)
+                         (error "late registration failure"))))
+              (should-error (selection-batch-org--after-load) :type 'error))
+            (should (equal before (selection-first-test--org-adapter-state))))
+          (selection-batch-org--after-load)
+          (should (memq selection-batch-org--adapter
+                        selection-batch--property-adapters))
+          (should (advice-member-p #'selection-batch-org--refresh-around
+                                   'org-indent-refresh-maybe)))
+      (unless selection-batch-org--adapter
+        (selection-batch-org--install)))))
+
+(ert-deftest selection-first-org-indent-install-rolls-back-late-advice-error ()
+  (let ((installed selection-batch-org--adapter))
+    (unwind-protect
+        (progn
+          (advice-remove 'org-indent-refresh-maybe
+                         #'selection-batch-org--refresh-around)
+          (selection-batch--unregister-property-adapter installed)
+          (setq selection-batch-org--adapter nil
+                selection-batch-org--raw-refresh-function nil)
+          (add-hook 'after-load-functions #'selection-batch-org--after-load)
+          (let ((before (selection-first-test--org-adapter-state))
+                (add (symbol-function 'advice-add)))
+            (cl-letf (((symbol-function 'advice-add)
+                       (lambda (&rest arguments)
+                         (apply add arguments)
+                         (error "late advice failure"))))
+              (should-error (selection-batch-org--after-load) :type 'error))
+            (should (equal before (selection-first-test--org-adapter-state))))
+          (selection-batch-org--after-load)
+          (should (memq selection-batch-org--adapter
+                        selection-batch--property-adapters))
+          (should (advice-member-p #'selection-batch-org--refresh-around
+                                   'org-indent-refresh-maybe)))
+      (unless selection-batch-org--adapter
+        (selection-batch-org--install)))))
+
+(ert-deftest selection-first-org-indent-unload-rolls-back-late-unregister-error ()
+  (selection-batch-org--install)
+  (let ((before (selection-first-test--org-adapter-state))
+        (unregister (symbol-function
+                     'selection-batch--unregister-property-adapter)))
+    (cl-letf (((symbol-function 'selection-batch--unregister-property-adapter)
+               (lambda (adapter)
+                 (funcall unregister adapter)
+                 (error "late unregister failure"))))
+      (should-error (selection-batch-org-unload-function) :type 'error))
+    (should (equal before (selection-first-test--org-adapter-state)))
+    (selection-batch-org--validate selection-batch-org--adapter)))
+
 (ert-deftest selection-first-batch-insert-command-loop-rejects-unsupported-keys ()
   (dolist (keys '("C-k" "TAB" "C-/" "C-x u" "C-c z"))
     (selection-first-test--with-buffer "abc def"
