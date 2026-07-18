@@ -50,7 +50,7 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `.` | repeat the last semantic recipe |
 | `SPC u` / `SPC U` | selection-only undo / redo |
 | `u` | one whole-buffer undo unit, then collapse |
-| `i` / `a` | native insert before / append after a singleton |
+| `i` / `a` | native singleton insert, or transactional plural insertion at every beginning / end |
 | `q` | collapse to the primary native region |
 | `:` / `M-x` | execute one native key sequence / command |
 | `?` | display the canonical grammar |
@@ -64,6 +64,22 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 - No implicit multi-buffer or LSP fanout
 - Derived overlays are views, never selection state
 - Native command handoff preserves Emacs command identity, disabled-command handling, prefixes, keyboard macros, recursive prompts, and error/quit behavior
+
+Plural `i`/`a` enters `batch-insert` with one empty caret per selection. Printable
+committed characters, multi-character strings supplied through
+`selection-first-batch-insert-string`, Return, backward delete, and forward
+delete each become one immutable, rollback-safe plan. Escape or `C-g` returns to
+normal state without collapsing the plural session. The MVP deliberately does
+not emulate abbrev, electric-pair, auto-fill, CAPF, snippets, or IME preedit.
+All other native commands and prefixes are explicitly rejected while batch
+insertion owns the command loop.
+Each committed intent is its own undo unit; session-wide undo amalgamation is
+not yet implemented.
+
+Plan primitives use a scoped change-hook ledger, not whole-buffer comparison.
+Ordinary hooks still run; unexpected or nested text/property notifications roll
+buffer and session state back atomically. External hook side effects are outside
+that rollback boundary.
 
 See [`docs/selection-batch.md`](docs/selection-batch.md) for the detailed model and limitations.
 

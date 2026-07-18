@@ -540,23 +540,39 @@ an initial failure leaves no session, hooks, markers, or derived artifacts."
          (buffer (selection-batch--session-buffer session))
          values)
     (condition-case err
-        (progn
+        (with-current-buffer buffer
           (dolist (selection (append (selection-batch--session-selections session) nil))
-            (push (selection-batch-snapshot-selection-create
-                   :id (selection-batch--copy-value
-                        (selection-batch--live-selection-id selection))
-                   :anchor (selection-batch-selection-anchor selection)
-                   :cursor (selection-batch-selection-cursor selection))
-                  values))
-          (with-current-buffer buffer
-            (selection-batch--snapshot-create
-             :buffer buffer
-             :buffer-tick (buffer-chars-modified-tick)
-             :generation (selection-batch--session-generation session)
-             :primary-id (selection-batch--copy-value
-                          (selection-batch--session-primary-id session))
-             :narrowing (cons (point-min) (point-max))
-             :selections (vconcat (nreverse values)))))
+            (let* ((id (selection-batch--live-selection-id selection))
+                   (primary-p (equal id (selection-batch--session-primary-id session)))
+                   (anchor-marker
+                    (selection-batch--live-selection-anchor-marker selection))
+                   (cursor-marker
+                    (selection-batch--live-selection-cursor-marker selection))
+                   (anchor (if primary-p
+                               (selection-batch--mark-position)
+                             (and (markerp anchor-marker)
+                                  (marker-position anchor-marker))))
+                   (cursor (if primary-p
+                               (point)
+                             (and (markerp cursor-marker)
+                                  (marker-position cursor-marker)))))
+              ;; Iteration already proves membership; validate only the actual
+              ;; endpoint storage instead of rescanning the whole vector twice.
+              (unless (and anchor cursor)
+                (selection-batch--broken-invariant
+                 session "a snapshot endpoint is stale"))
+              (push (selection-batch-snapshot-selection-create
+                     :id (selection-batch--copy-value id)
+                     :anchor anchor :cursor cursor)
+                    values)))
+          (selection-batch--snapshot-create
+           :buffer buffer
+           :buffer-tick (buffer-chars-modified-tick)
+           :generation (selection-batch--session-generation session)
+           :primary-id (selection-batch--copy-value
+                        (selection-batch--session-primary-id session))
+           :narrowing (cons (point-min) (point-max))
+           :selections (vconcat (nreverse values))))
       ((error quit)
        ;; Endpoint helpers already clean invariant failures.  Preserve other
        ;; errors, such as a caller-provided quit.

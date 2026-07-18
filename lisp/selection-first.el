@@ -28,10 +28,16 @@
   "Non-nil when the selection-first frontend is enabled in this buffer.")
 
 (defvar-local selection-first--state nil
-  "Current frontend state: nil, `normal', `insert', or `passthrough'.")
+  "Current frontend state, including `normal', `insert', and `batch-insert'.")
 
 (defvar-local selection-first--normal-active nil
   "Non-nil while the selection-first normal keymap should be active.")
+
+(defvar-local selection-first--batch-insert-active nil
+  "Non-nil while the transactional batch-insert keymap is active.")
+
+(defvar-local selection-first--batch-insert-fingerprint nil
+  "Expected exclusive ownership state for the next batch-insert intent.")
 
 (defvar-local selection-first--vertical-run nil
   "Continuation record for a vertical command run.
@@ -71,9 +77,13 @@ The plist contains `:goals' and the successful result `:fingerprint'.")
 
 (defun selection-first--set-state (state)
   "Set the current frontend STATE and refresh keymap activation."
+  (unless (eq state 'batch-insert)
+    (setq selection-first--batch-insert-fingerprint nil))
   (setq selection-first--state state
         selection-first--normal-active
-        (and selection-first-mode (eq state 'normal))))
+        (and selection-first-mode (eq state 'normal))
+        selection-first--batch-insert-active
+        (and selection-first-mode (eq state 'batch-insert))))
 
 (defun selection-first--own-session-p ()
   "Return non-nil when the live session belongs to the current buffer."
@@ -595,35 +605,178 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
              before selection-first--selection-history))
       after)))
 
-(defun selection-first-insert ()
-  "Enter native insert state at the beginning of a singleton selection."
-  (interactive)
+(defun selection-first--batch-caret-transform (snapshot after-p)
+  "Return plural SNAPSHOT as unique empty carets, at ends when AFTER-P."
+  (let ((seen (make-hash-table :test #'eql)))
+    (selection-first--map-selections
+     snapshot
+     (lambda (selection)
+       (let ((position (if after-p
+                           (selection-batch-selection-end selection)
+                         (selection-batch-selection-beginning selection))))
+         (when (gethash position seen)
+           (user-error "Batch insertion carets share position %d" position))
+         (puthash position t seen)
+         (selection-batch-snapshot-selection-create
+          :id (selection-batch-snapshot-selection-id selection)
+          :anchor position :cursor position))))))
+
+(defun selection-first--enter-insert (after-p)
+  "Enter singleton native or plural batch insertion, at ends when AFTER-P."
   (let* ((snapshot (selection-first-current-snapshot))
          (selections (selection-batch-snapshot-selections snapshot)))
-    (unless (= 1 (length selections))
-      (user-error "Native insert requires a singleton selection"))
-    (selection-first--clear-selection-history)
-    (let ((selection (aref selections 0)))
-      (when (selection-first--own-session-p)
-        (selection-batch-collapse))
-      (goto-char (selection-batch-selection-beginning selection))
-      (deactivate-mark)
-      (selection-first--set-state 'insert))))
+    (if (= 1 (length selections))
+        (let ((selection (aref selections 0)))
+          (when (selection-first--own-session-p) (selection-batch-collapse))
+          (goto-char (if after-p
+                         (selection-batch-selection-end selection)
+                       (selection-batch-selection-beginning selection)))
+          (deactivate-mark)
+          (selection-first--clear-selection-history)
+          (selection-first--set-state 'insert))
+      (selection-first--apply-transform
+       #'selection-first--batch-caret-transform after-p)
+      (selection-first--clear-selection-history)
+      (selection-first--set-state 'batch-insert)
+      (setq selection-first--batch-insert-fingerprint
+            (selection-first--batch-fingerprint)))))
+
+(defun selection-first-insert ()
+  "Enter native singleton or plural transactional insertion at beginnings."
+  (interactive)
+  (selection-first--enter-insert nil))
 
 (defun selection-first-append ()
-  "Enter native insert state at the end of a singleton selection."
+  "Enter native singleton or plural transactional insertion at ends."
   (interactive)
-  (let* ((snapshot (selection-first-current-snapshot))
-         (selections (selection-batch-snapshot-selections snapshot)))
-    (unless (= 1 (length selections))
-      (user-error "Native append requires a singleton selection"))
-    (selection-first--clear-selection-history)
-    (let ((selection (aref selections 0)))
-      (when (selection-first--own-session-p)
-        (selection-batch-collapse))
-      (goto-char (selection-batch-selection-end selection))
-      (deactivate-mark)
-      (selection-first--set-state 'insert))))
+  (selection-first--enter-insert t))
+
+(defun selection-first--batch-fingerprint ()
+  "Return the current complete batch-insert ownership fingerprint."
+  (let ((snapshot (selection-batch-current-snapshot)))
+    (list :buffer (current-buffer)
+          :tick (buffer-chars-modified-tick)
+          :generation (selection-batch-snapshot-generation snapshot)
+          :narrowing (cons (point-min) (point-max))
+          :carets
+          (mapcar (lambda (selection)
+                    (list (selection-batch-snapshot-selection-id selection)
+                          (selection-batch-snapshot-selection-anchor selection)
+                          (selection-batch-snapshot-selection-cursor selection)))
+                  (append (selection-batch-snapshot-selections snapshot) nil)))))
+
+(defun selection-first--require-batch-insert ()
+  "Return the current batch-insert snapshot or reject invalid frontend state."
+  (unless (and (eq selection-first--state 'batch-insert)
+               (selection-first--own-session-p))
+    (user-error "No plural batch-insert session is active"))
+  (unless (equal selection-first--batch-insert-fingerprint
+                 (selection-first--batch-fingerprint))
+    (user-error "Batch-insert ownership changed outside an intent"))
+  (selection-batch-current-snapshot))
+
+(defun selection-first--batch-record-success (snapshot)
+  "Record ownership after a successful intent returning SNAPSHOT."
+  (setq selection-first--batch-insert-fingerprint
+        (selection-first--batch-fingerprint))
+  snapshot)
+
+(defun selection-first-batch-insert-string (string)
+  "Insert committed literal STRING at every batch caret as one immutable plan.
+This is the adapter boundary for future committed-text frontends; it does not
+invoke or replay `self-insert-command'."
+  (interactive "sCommitted text: ")
+  (let ((source (selection-first--require-batch-insert)))
+    (condition-case err
+        (prog1 (selection-first--batch-record-success
+                (selection-batch-apply-plan
+                 (selection-batch--plan-caret-insert source string)))
+          (selection-first--clear-selection-history))
+      ((error quit)
+       (if (and (eq selection-first--state 'batch-insert)
+                (selection-first--own-session-p))
+           ;; Atomic rollback advances Emacs' monotonic modification tick even
+           ;; though it restored the owned session and all buffer contents.
+           (setq selection-first--batch-insert-fingerprint
+                 (selection-first--batch-fingerprint))
+         (selection-first--set-state 'normal))
+       (signal (car err) (cdr err))))))
+
+(defun selection-first-batch-self-insert ()
+  "Commit the current printable input event literally to all batch carets."
+  (interactive)
+  (unless (characterp last-command-event)
+    (user-error "Batch insertion requires a character event"))
+  (when (eq (get-char-code-property last-command-event 'general-category) 'Cc)
+    (user-error "Batch insertion requires a printable character"))
+  (selection-first-batch-insert-string (string last-command-event)))
+
+(defun selection-first-batch-newline ()
+  "Commit one literal newline to all batch carets."
+  (interactive)
+  (selection-first-batch-insert-string "\n"))
+
+(defun selection-first--batch-delete-plan (source forward-p)
+  "Plan one-character deletion at every SOURCE caret in direction FORWARD-P."
+  (let ((selections (append (selection-batch-snapshot-selections source) nil))
+        points)
+    (dolist (selection selections)
+      (unless (selection-batch-selection-empty-p selection)
+        (user-error "Batch deletion requires empty carets"))
+      (let* ((position (selection-batch-selection-beginning selection))
+             (beginning (if forward-p position (1- position)))
+             (end (if forward-p (1+ position) position)))
+        (unless (and (<= (point-min) beginning) (<= end (point-max)))
+          (user-error "Batch deletion reached buffer boundary"))
+        (push (selection-batch-snapshot-selection-create
+               :id (selection-batch-snapshot-selection-id selection)
+               :anchor beginning :cursor end)
+              points)))
+    (let* ((plan (selection-batch--operator-edit-plan
+                  source (nreverse points) (make-list (length selections) "")
+                  (if forward-p 'batch-delete-forward 'batch-delete-backward)
+                  nil 'caret))
+           (seen (make-hash-table :test #'eql)))
+      (dolist (selection
+               (append (selection-batch-snapshot-selections
+                        (selection-batch-plan-result-policy plan)) nil))
+        (let ((position (selection-batch-selection-beginning selection)))
+          (when (gethash position seen)
+            (user-error "Batch deletion would merge carets at %d" position))
+          (puthash position t seen)))
+      plan)))
+
+(defun selection-first-batch-delete-backward ()
+  "Delete one character backward at every caret atomically."
+  (interactive)
+  (condition-case err
+      (selection-first--batch-record-success
+       (selection-batch-apply-plan
+        (selection-first--batch-delete-plan
+         (selection-first--require-batch-insert) nil)))
+    ((error quit)
+     (unless (selection-first--own-session-p)
+       (selection-first--set-state 'normal))
+     (signal (car err) (cdr err)))))
+
+(defun selection-first-batch-delete-forward ()
+  "Delete one character forward at every caret atomically."
+  (interactive)
+  (condition-case err
+      (selection-first--batch-record-success
+       (selection-batch-apply-plan
+        (selection-first--batch-delete-plan
+         (selection-first--require-batch-insert) t)))
+    ((error quit)
+     (unless (selection-first--own-session-p)
+       (selection-first--set-state 'normal))
+     (signal (car err) (cdr err)))))
+
+(defun selection-first-exit-batch-insert ()
+  "Leave batch insertion while retaining its plural empty-caret session."
+  (interactive)
+  (when (eq selection-first--state 'batch-insert)
+    (selection-first--set-state 'normal)))
 
 (defun selection-first-exit-insert ()
   "Leave native insert state and import point as a singleton caret."
@@ -720,8 +873,8 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
     ("SPC u" selection-first-selection-undo "History" "Undo selection-only transformation")
     ("SPC U" selection-first-selection-redo "History" "Redo selection-only transformation")
     ("SPC q" selection-first-collapse "Gather" "Collapse to primary selection")
-    ("i" selection-first-insert "Insert" "Insert before singleton selection")
-    ("a" selection-first-append "Insert" "Append after singleton selection")
+    ("i" selection-first-insert "Insert" "Insert at selection beginnings")
+    ("a" selection-first-append "Insert" "Insert at selection ends")
     ("I" selection-first-insert-before-all "Insert" "Insert fixed text before selections")
     ("A" selection-first-insert-after-all "Insert" "Insert fixed text after selections")
     ("." selection-first-repeat "Operate" "Repeat last semantic selection recipe")
@@ -750,6 +903,26 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
 (defvar selection-first--emulation-alist nil
   "Emulation map alist for selection-first normal state.")
 
+(defvar selection-first-batch-insert-map nil
+  "Keymap for literal, integration-free plural insertion intents.")
+
+(defvar selection-first--batch-emulation-alist nil
+  "Emulation map alist for selection-first batch-insert state.")
+
+(defun selection-first-batch-reject-key ()
+  "Reject an unsupported key sequence at the closed batch-insert boundary."
+  (interactive)
+  (user-error "Unsupported batch-insert key: %s"
+              (key-description (this-command-keys-vector))))
+
+(defun selection-first--batch-command-p (command)
+  "Return non-nil when COMMAND is supported by batch-insert."
+  (memq command '(selection-first-batch-self-insert
+                  selection-first-batch-newline
+                  selection-first-batch-delete-backward
+                  selection-first-batch-delete-forward
+                  selection-first-exit-batch-insert)))
+
 (defun selection-first--normal-command-p (command)
   "Return non-nil when COMMAND resolves to frontend-owned normal behavior."
   (or (memq command selection-first--normal-commands)
@@ -769,6 +942,10 @@ commands retain their own atomic boundaries.  Disabled native commands reach
 Emacs unchanged.  Other native commands collapse plural state before execution,
 or invalidate singleton history afterward if they changed source text."
   (cond
+   ((and selection-first-mode (eq selection-first--state 'batch-insert)
+         (commandp command)
+         (not (selection-first--batch-command-p command)))
+    (selection-first-batch-reject-key))
    ((or (not selection-first-mode)
         (not (eq selection-first--state 'normal))
         (not (commandp command))
@@ -820,7 +997,23 @@ or invalidate singleton history afterward if they changed source text."
         selection-first-gather-map
         (lookup-key selection-first-normal-map (kbd "SPC"))
         selection-first--emulation-alist
-        `((selection-first--normal-active . ,selection-first-normal-map))))
+        `((selection-first--normal-active . ,selection-first-normal-map))
+        selection-first-batch-insert-map
+        (let ((map (make-sparse-keymap)))
+          (define-key map [remap self-insert-command]
+                      #'selection-first-batch-self-insert)
+          (define-key map (kbd "RET") #'selection-first-batch-newline)
+          (define-key map (kbd "C-m") #'selection-first-batch-newline)
+          (define-key map (kbd "DEL") #'selection-first-batch-delete-backward)
+          (define-key map (kbd "<backspace>") #'selection-first-batch-delete-backward)
+          (define-key map (kbd "C-d") #'selection-first-batch-delete-forward)
+          (define-key map (kbd "<delete>") #'selection-first-batch-delete-forward)
+          (define-key map (kbd "<escape>") #'selection-first-exit-batch-insert)
+          (define-key map (kbd "C-g") #'selection-first-exit-batch-insert)
+          map)
+        selection-first--batch-emulation-alist
+        `((selection-first--batch-insert-active .
+           ,selection-first-batch-insert-map))))
 
 (selection-first--initialize-grammar-state)
 
@@ -841,6 +1034,7 @@ or invalidate singleton history afterward if they changed source text."
   "Return a mode-line indicator for current frontend state and cardinality."
   (pcase selection-first--state
     ('insert " Sel I")
+    ('batch-insert (format " Sel BI:%d" (selection-batch-count)))
     ('passthrough " Sel Native")
     ('normal (format " Sel N:%d"
                      (if (selection-first--own-session-p)
@@ -854,6 +1048,9 @@ or invalidate singleton history afterward if they changed source text."
 
 (unless (memq 'selection-first--emulation-alist emulation-mode-map-alists)
   (add-to-list 'emulation-mode-map-alists 'selection-first--emulation-alist))
+(unless (memq 'selection-first--batch-emulation-alist emulation-mode-map-alists)
+  (add-to-list 'emulation-mode-map-alists
+               'selection-first--batch-emulation-alist))
 
 (unless (advice-member-p #'selection-first--around-command-execute
                          #'command-execute)

@@ -304,6 +304,126 @@
       (should-not pre-command)
       (should-not post-command))))
 
+(ert-deftest selection-batch-silent-hook-text-edit-rolls-back-entire-plan ()
+  (selection-batch-plan-test--with-session "abcdef" '((a 1 2) (b 5 6)) 'a
+    (let* ((source (selection-batch-current-snapshot))
+           (before (selection-batch-current-snapshot))
+           (plan (selection-batch-plan-test--plan
+                  source
+                  (list (selection-batch-plan-test--edit 'a 0 1 2 "X" 1 2)
+                        (selection-batch-plan-test--edit 'b 1 5 6 "Y" 5 6))
+                  '((a 1 2) (b 5 6))))
+           (mutated nil))
+      (add-hook 'after-change-functions
+                (lambda (&rest _)
+                  (unless mutated
+                    (setq mutated t)
+                    (save-excursion
+                      (goto-char 3)
+                      (insert "!"))))
+                nil t)
+      (should-error (selection-batch-apply-plan plan) :type 'error)
+      (should (equal "abcdef" (buffer-string)))
+      (should (equal (selection-batch-plan-test--triples before)
+                     (selection-batch-plan-test--triples
+                      (selection-batch-current-snapshot)))))))
+
+(ert-deftest selection-batch-hook-property-edit-rolls-back-properties-and-state ()
+  (selection-batch-plan-test--with-session "abcdef" '((a 2 3)) 'a
+    (let* ((source (selection-batch-current-snapshot))
+           (before (selection-batch-current-snapshot))
+           (plan (selection-batch-plan-test--plan
+                  source (list (selection-batch-plan-test--edit
+                                'a 0 2 3 "X" 2 3)) '((a 2 3))))
+           (changed nil))
+      (add-hook 'after-change-functions
+                (lambda (&rest _)
+                  (unless changed
+                    (setq changed t)
+                    (put-text-property 4 5 'face 'bold))) nil t)
+      (should-error (selection-batch-apply-plan plan) :type 'error)
+      (should (equal "abcdef" (buffer-string)))
+      (should-not (text-property-any (point-min) (point-max) 'face 'bold))
+      (should (equal (selection-batch-plan-test--triples before)
+                     (selection-batch-plan-test--triples
+                      (selection-batch-current-snapshot)))))))
+
+(ert-deftest selection-batch-hook-widened-edit-rolls-back-outside-narrowing ()
+  (selection-batch-plan-test--with-session "0123456789" '((a 3 4)) 'a
+    (narrow-to-region 2 7)
+    (let* ((source (selection-batch-current-snapshot))
+           (before (selection-batch-current-snapshot))
+           (plan (selection-batch-plan-test--plan
+                  source (list (selection-batch-plan-test--edit
+                                'a 0 3 4 "X" 3 4)) '((a 3 4))))
+           (changed nil))
+      (add-hook 'after-change-functions
+                (lambda (&rest _)
+                  (unless changed
+                    (setq changed t)
+                    (save-restriction
+                      (widen)
+                      (goto-char (point-max))
+                      (insert "!")))) nil t)
+      (should-error (selection-batch-apply-plan plan) :type 'error)
+      (save-restriction
+        (widen)
+        (should (equal "0123456789" (buffer-string))))
+      (should (equal (selection-batch-plan-test--triples before)
+                     (selection-batch-plan-test--triples
+                      (selection-batch-current-snapshot)))))))
+
+(ert-deftest selection-batch-change-ledger-precedes-hostile-hook-depth ()
+  (selection-batch-plan-test--with-session "abcdef" '((a 2 2)) 'a
+    (let* ((source (selection-batch-current-snapshot))
+           (plan (selection-batch-plan-test--plan
+                  source (list (selection-batch-plan-test--edit
+                                'a 0 2 2 "X" 2 3)) '((a 2 3))))
+           (changed nil))
+      (add-hook 'before-change-functions
+                (lambda (&rest _)
+                  (unless changed
+                    (setq changed t)
+                    (save-excursion
+                      (goto-char (point-max))
+                      (insert "!"))))
+                -200 t)
+      (should-error (selection-batch-apply-plan plan) :type 'error)
+      (should (equal "abcdef" (buffer-string))))))
+
+(ert-deftest selection-batch-change-ledger-restores-hook-narrowing ()
+  (selection-batch-plan-test--with-session "0123456789" '((a 3 3)) 'a
+    (narrow-to-region 2 7)
+    (let* ((bounds (cons (point-min) (point-max)))
+           (source (selection-batch-current-snapshot))
+           (plan (selection-batch-plan-test--plan
+                  source (list (selection-batch-plan-test--edit
+                                'a 0 3 3 "X" 3 4)) '((a 3 4)))))
+      (add-hook 'after-change-functions (lambda (&rest _) (widen)) nil t)
+      (should-error (selection-batch-apply-plan plan) :type 'error)
+      (should (equal bounds (cons (point-min) (point-max))))
+      (save-restriction
+        (widen)
+        (should (equal "0123456789" (buffer-string)))))))
+
+(ert-deftest selection-batch-change-ledger-preserves-observation-hook-sequence ()
+  (selection-batch-plan-test--with-session "abcdef" '((a 2 4)) 'a
+    (let* ((source (selection-batch-current-snapshot))
+           (plan (selection-batch-plan-test--plan
+                  source (list (selection-batch-plan-test--edit
+                                'a 0 2 4 "XYZ" 2 5)) '((a 2 5))))
+           events)
+      (add-hook 'before-change-functions
+                (lambda (beginning end) (push (list 'before beginning end) events))
+                nil t)
+      (add-hook 'after-change-functions
+                (lambda (beginning end old-length)
+                  (push (list 'after beginning end old-length) events)) nil t)
+      (selection-batch-apply-plan plan)
+      (should (equal '((before 2 4) (after 2 2 2)
+                       (before 2 2) (after 2 5 0))
+                     (nreverse events))))))
+
 (ert-deftest selection-batch-replacements-are-fully-copied-before-first-edit ()
   (selection-batch-plan-test--with-session "abcdef" '((a 1 2) (b 5 6)) 'a
     (let* ((first (copy-sequence "X"))

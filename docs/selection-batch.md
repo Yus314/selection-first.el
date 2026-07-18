@@ -41,7 +41,7 @@ The implemented DVP-oriented normal grammar is intentionally small:
 | register | `x` / `y` | vector copy / broadcast-or-pairwise paste |
 | history | `SPC u` / `SPC U` | undo / redo selection-only transformations |
 | history | `u` | undo one whole-buffer text unit and collapse to singleton |
-| insert | `i` / `a` | native insert before / append after singleton |
+| insert | `i` / `a` | native singleton insert, or plural batch-insert at beginnings / ends |
 | exit | `q` | collapse to primary native region |
 | native | `:` | read and execute one native key sequence |
 | native | `M-x` | choose and execute one native command by name |
@@ -80,9 +80,54 @@ history from a non-owner buffer errors without collapsing or mutating the real
 owner. Plain `u` remains whole-buffer text undo and tears down plural state
 before returning to a singleton.
 
-The mode-line shows `Sel N:<count>`, `Sel I`, or `Sel Native`. Both native
+The mode-line shows `Sel N:<count>`, `Sel BI:<count>`, `Sel I`, or `Sel Native`.
+`Sel BI:<count>` identifies closed transactional plural insertion ownership;
+the count is the number of carets. Both native
 handoff routes collapse plural state, invoke one command exactly once, and then
 restore normal state in the source buffer only.
+
+## Transactional plural insertion MVP
+
+For a singleton, `i` and `a` retain ordinary native Emacs insertion at the
+selection beginning or end. For a plural set they retain the session and replace
+each selection with a unique empty caret at the corresponding beginning or end,
+then enter `batch-insert`. Same-position carets are rejected rather than merged
+or assigned an arbitrary owner.
+
+Printable committed input, Return, backward deletion of one character, and
+forward deletion of one character are selection-first intents. Each intent is
+planned once in original snapshot coordinates and applied once inside its own
+rollback boundary; `self-insert-command` is never replayed. Literal Unicode and
+multi-character committed strings are supported through the adapter boundary
+`selection-first-batch-insert-string`. The insertion planner computes result
+carets with one position-ordered cumulative pass instead of the generic
+all-edits-against-all-edits result-position loop. Escape or `C-g` leaves
+batch-insert for normal state while preserving the plural carets.
+Every other command and prefix is rejected at the high-precedence command-loop
+boundary before it can mutate only the primary caret. Keys are neither replayed
+nor reduced to their final event.
+
+The frontend also retains an ownership fingerprint across intents: owner buffer,
+modification tick, session generation, narrowing, and ordered caret IDs and
+positions. Validation covers buffer identity, generation, modification tick, narrowing,
+read-only targets, boundaries, collisions, and result ownership before text is
+committed. During apply, a buffer-local change-hook ledger brackets ordinary
+before/after-change hooks by depth and accepts only each primitive's
+deterministic delete and insert notifications. Wrong, missing, extra, nested,
+widened-outside, and hook-driven property changes are rejected; observation
+hooks still see the real primitive sequence. Verification uses notifications
+and modification ticks, not a whole-buffer copy or comparison. An error or quit
+rolls back buffer text/properties and semantic session state, but not external
+side effects performed by user hooks. A
+compensation failure destroys the session rather than retaining invalid live
+markers.
+
+This first MVP intentionally has no abbrev, electric-pair, auto-fill, CAPF,
+snippet, or IME preedit integration. Those features require explicit future
+adapters that submit committed literal strings; arbitrary command replay remains
+out of scope. Each input intent is currently a separate undo unit. No
+`atomic-change-group` spans command-loop iterations, and the implementation does
+not modify `buffer-undo-list` to fake session-wide amalgamation.
 
 ## Legacy guarded Meow adapter
 
@@ -164,9 +209,10 @@ make benchmark
 
 The benchmark loads the actual package before timing, then uses fresh synthetic
 `fundamental-mode` ASCII buffers with 10, 100, and 1000 disjoint selections. For
-each count it measures four paths separately: pure selection-first character
+each count it measures five paths separately: pure selection-first character
 transform, snapshot/session installation (including its initial view), explicit
-overlay refresh, and fixed insertion plan construction plus atomic apply. Each median is
+overlay refresh, fixed insertion plan construction plus atomic apply, and the
+plural batch-insert committed-text intent. Each median is
 from five timed iterations after two untimed warmups. Process startup, package
 loading, fixture construction, and teardown are outside samples.
 
@@ -181,7 +227,12 @@ Output contains human-readable `BENCH` lines and one machine-readable
 and GC seconds. The command exits nonzero unless the provisional engineering
 gates hold: the 1000-selection pure transform median is below 20 ms; at 100
 selections, insertion plan+apply is below 200 ms and overlay refresh below 100
-ms. These are regression gates, not latency promises across machines.
+ms; the 1000-caret batch-intent median is below 500 ms; and the 10-caret,
+200,000-character large-buffer fixture stays below 50 ms and five times the
+small-buffer 10-caret median. The separate large-buffer fixture exposes
+accidental whole-buffer verification without conflating buffer size with caret
+count. These are regression gates and diagnostic measurements, not latency
+promises across machines.
 
 Baseline methodology recorded on Emacs 31.0.90, x86_64 Linux: three independent
 batch processes, each with two warmups and five samples per row. The observed

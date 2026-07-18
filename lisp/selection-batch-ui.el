@@ -85,8 +85,14 @@ This operation is idempotent."
                      (append (selection-batch--session-selections session) nil))
               (unless (equal (selection-batch--live-selection-id selection)
                              primary-id)
-                (let* ((beginning (selection-batch-selection-beginning selection))
-                       (end (selection-batch-selection-end selection))
+                (let* ((anchor (selection-batch--live-selection-anchor-marker
+                                selection))
+                       (cursor (selection-batch--live-selection-cursor-marker
+                                selection))
+                       (beginning (min (marker-position anchor)
+                                       (marker-position cursor)))
+                       (end (max (marker-position anchor)
+                                 (marker-position cursor)))
                        (overlay (make-overlay beginning end buffer nil t)))
                   (push overlay overlays)
                   (overlay-put overlay 'selection-batch-view t)
@@ -150,7 +156,10 @@ first, hence an undo error cannot leave a stale session or transient map."
   (interactive)
   (let ((session (selection-batch--owner-session t)))
     (selection-batch--cleanup session nil t))
-  (let ((mark-active nil))
+  (let ((mark-active nil)
+        ;; This command always begins its own one-unit undo operation, even
+        ;; when a previous buffer's test or command left global undo identity.
+        (last-command nil))
     (undo-only 1)))
 
 (defun selection-batch--transaction-on-exit (session)

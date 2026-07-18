@@ -36,6 +36,14 @@
 
 (defvar selection-first-test--switch-destination nil)
 
+(defvar selection-first-test--unowned-command-calls 0)
+
+(defun selection-first-test--unowned-command ()
+  "Record an unsupported command-loop dispatch and mutate at point."
+  (interactive)
+  (cl-incf selection-first-test--unowned-command-calls)
+  (insert "UNOWNED"))
+
 (defun selection-first-test--native-edit-and-switch ()
   "Edit the source buffer and switch to the configured test destination."
   (interactive)
@@ -525,13 +533,252 @@
     (should (equal (list (list 0 2 2))
                    (selection-first-test--triples)))))
 
-(ert-deftest selection-first-plural-scalar-insert-is-explicitly-rejected ()
+(ert-deftest selection-first-scalar-append-retains-native-command-loop ()
+  (selection-first-test--with-buffer "abc"
+    (selection-first-test--select 1 2)
+    (selection-first-append)
+    (should (eq selection-first--state 'insert))
+    (should (= 2 (point)))
+    (insert "Z")
+    (selection-first-exit-insert)
+    (should (equal "aZbc" (buffer-string)))))
+
+(ert-deftest selection-first-plural-insert-enters-batch-carets ()
   (selection-first-test--with-buffer "aa aa"
-    (selection-first-test--select 1 3)
-    (selection-first-gather-same-all)
-    (should-error (selection-first-insert) :type 'user-error)
+    (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
+    (selection-first-insert)
+    (should (eq selection-first--state 'batch-insert))
+    (should (equal '((a 1 1) (b 4 4)) (selection-first-test--triples)))
+    (should (= 2 (selection-batch-count)))))
+
+(ert-deftest selection-first-plural-append-enters-batch-carets ()
+  (selection-first-test--with-buffer "aa aa"
+    (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
+    (selection-first-append)
+    (should (eq selection-first--state 'batch-insert))
+    (should (equal '((a 3 3) (b 6 6)) (selection-first-test--triples)))))
+
+(ert-deftest selection-first-batch-insert-literal-multichar-unicode-and-advance ()
+  (selection-first-test--with-buffer "ab cd"
+    (selection-first-install-ranges '((a 1 1) (b 4 4)) 'a)
+    (selection-first-insert)
+    (selection-first-batch-insert-string "日🙂")
+    (should (equal "日🙂ab 日🙂cd" (buffer-string)))
+    (should (equal '((a 3 3) (b 8 8)) (selection-first-test--triples)))))
+
+(ert-deftest selection-first-batch-insert-command-loop-printable-newline-and-exit ()
+  (selection-first-test--with-buffer "a\nb\n"
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "i X RET Y <escape>")))
+    (should (equal "X\nYa\nX\nYb\n" (buffer-string)))
     (should (eq selection-first--state 'normal))
     (should (= 2 (selection-batch-count)))))
+
+(ert-deftest selection-first-batch-insert-command-loop-rejects-unsupported-keys ()
+  (dolist (keys '("C-k" "TAB" "C-/" "C-x u" "C-c z"))
+    (selection-first-test--with-buffer "abc def"
+      (selection-first-install-ranges '((a 1 1) (b 5 5)) 'a)
+      (selection-first-insert)
+      (local-set-key (kbd "C-c z") #'selection-first-test--unowned-command)
+      (let ((before (selection-first-current-snapshot))
+            (selection-first-test--unowned-command-calls 0))
+        (save-window-excursion
+          (switch-to-buffer (current-buffer))
+          (should-error (execute-kbd-macro (kbd keys)) :type 'user-error))
+        (should (equal "abc def" (buffer-string)))
+        (should (equal before (selection-first-current-snapshot)))
+        (should (eq selection-first--state 'batch-insert))
+        (should (= 0 selection-first-test--unowned-command-calls))))))
+
+(ert-deftest selection-first-batch-insert-backward-and-forward-delete ()
+  (selection-first-test--with-buffer "abc def"
+    (selection-first-install-ranges '((a 2 2) (b 6 6)) 'a)
+    (selection-first-insert)
+    (selection-first-batch-delete-backward)
+    (should (equal "bc ef" (buffer-string)))
+    (should (equal '((a 1 1) (b 4 4)) (selection-first-test--triples)))
+    (selection-first-batch-delete-forward)
+    (should (equal "c f" (buffer-string)))
+    (should (equal '((a 1 1) (b 3 3)) (selection-first-test--triples)))))
+
+(ert-deftest selection-first-batch-delete-boundary-and-read-only-are-atomic ()
+  (selection-first-test--with-buffer "abc"
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (selection-first-insert)
+    (let ((before (selection-first-current-snapshot)))
+      (should-error (selection-first-batch-delete-backward) :type 'user-error)
+      (should (equal "abc" (buffer-string)))
+      (should (equal before (selection-first-current-snapshot)))))
+  (selection-first-test--with-buffer "abcd"
+    (put-text-property 2 3 'read-only t)
+    (selection-first-install-ranges '((a 1 1) (b 2 2)) 'a)
+    (selection-first-insert)
+    (let ((before (selection-first-current-snapshot)))
+      (should-error (selection-first-batch-delete-forward) :type 'user-error)
+      (should (equal "abcd" (buffer-string)))
+      (should (equal before (selection-first-current-snapshot))))))
+
+(ert-deftest selection-first-batch-delete-backward-rejects-adjacent-caret-collapse ()
+  (selection-first-test--with-buffer "abcd"
+    (selection-first-install-ranges '((a 2 2) (b 3 3)) 'a)
+    (selection-first-insert)
+    (let ((before (selection-first-current-snapshot)))
+      (should-error (selection-first-batch-delete-backward) :type 'user-error)
+      (should (equal "abcd" (buffer-string)))
+      (should (equal before (selection-first-current-snapshot)))
+      (selection-first-batch-insert-string "X")
+      (should (equal "aXbXcd" (buffer-string))))))
+
+(ert-deftest selection-first-batch-delete-forward-rejects-adjacent-caret-collapse ()
+  (selection-first-test--with-buffer "abcd"
+    (selection-first-install-ranges '((a 2 2) (b 3 3)) 'a)
+    (selection-first-insert)
+    (let ((before (selection-first-current-snapshot)))
+      (should-error (selection-first-batch-delete-forward) :type 'user-error)
+      (should (equal "abcd" (buffer-string)))
+      (should (equal before (selection-first-current-snapshot)))
+      (selection-first-batch-insert-string "X")
+      (should (equal "aXbXcd" (buffer-string))))))
+
+(ert-deftest selection-first-batch-insert-rejects-same-position-carets ()
+  (selection-first-test--with-buffer "abc"
+    (should-error
+     (progn
+       (selection-first-install-ranges '((a 1 2) (b 1 3)) 'a)
+       (selection-first-insert))
+     :type 'user-error)
+    (should (eq selection-first--state 'normal))
+    (should (equal "abc" (buffer-string)))))
+
+(ert-deftest selection-first-batch-intent-rejects-external-edit-away-from-carets ()
+  (selection-first-test--with-buffer "abc def"
+    (selection-first-install-ranges '((a 1 1) (b 5 5)) 'a)
+    (selection-first-insert)
+    (goto-char (point-max))
+    (insert "!")
+    (should-error (selection-first-batch-insert-string "x") :type 'user-error)
+    (should (equal "abc def!" (buffer-string)))
+    (should (eq selection-first--state 'batch-insert))))
+
+(ert-deftest selection-first-batch-fingerprint-rejects-session-transform-and-clears ()
+  (selection-first-test--with-buffer "abc def"
+    (selection-first-install-ranges '((a 1 1) (b 5 5)) 'a)
+    (selection-first-insert)
+    (let ((fingerprint selection-first--batch-insert-fingerprint))
+      (should fingerprint)
+      (selection-batch-apply-transform
+       (lambda (snapshot)
+         (selection-batch-snapshot-with-selections
+          snapshot (selection-batch-snapshot-selections snapshot) 'b)))
+      (should-error (selection-first-batch-insert-string "x") :type 'user-error)
+      (should (equal fingerprint selection-first--batch-insert-fingerprint))
+      (selection-first-exit-batch-insert)
+      (should-not selection-first--batch-insert-fingerprint))))
+
+(ert-deftest selection-first-failed-batch-entry-preserves-history-and-redo ()
+  (selection-first-test--with-buffer "abcd"
+    (selection-first-install-ranges '((a 1 2) (b 2 2)) 'a)
+    (selection-first-reverse)
+    (selection-first-reverse)
+    (selection-first-selection-undo)
+    (let ((history (copy-sequence selection-first--selection-history))
+          (redo (copy-sequence selection-first--selection-redo)))
+      (should history)
+      (should redo)
+      (should-error (selection-first-append) :type 'user-error)
+      (should (equal history selection-first--selection-history))
+      (should (equal redo selection-first--selection-redo))
+      (should (eq selection-first--state 'normal)))))
+
+(ert-deftest selection-first-batch-intent-error-and-quit-roll-back-session ()
+  (dolist (condition '(error quit))
+    (selection-first-test--with-buffer "abc def"
+      (selection-first-install-ranges '((a 1 1) (b 5 5)) 'a)
+      (selection-first-insert)
+      (let* ((before (selection-first-current-snapshot))
+             (before-triples (selection-first-test--triples))
+             (before-generation (selection-batch-snapshot-generation before))
+             (calls 0)
+            (selection-batch--plan-primitive-edit-function
+             (lambda (edit)
+               (cl-incf calls)
+               (if (= calls 2)
+                   (signal condition nil)
+                 (selection-batch--plan-primitive-edit edit)))))
+        (let (caught)
+          (condition-case err
+              (selection-first-batch-insert-string "x")
+            ((error quit) (setq caught (car err))))
+          (should (eq caught condition)))
+        (should (equal "abc def" (buffer-string)))
+        ;; Emacs modification ticks are monotonic even after rollback; the
+        ;; session's semantic state and generation are restored.
+        (should (equal before-triples (selection-first-test--triples)))
+        (should (= before-generation
+                   (selection-batch-snapshot-generation
+                    (selection-first-current-snapshot))))
+        (should (eq selection-first--state 'batch-insert))
+        (selection-first-batch-insert-string "y")
+        (should (equal "yabc ydef" (buffer-string)))))))
+
+(ert-deftest selection-first-batch-delete-error-resynchronizes-fingerprint ()
+  (dolist (command '(selection-first-batch-delete-backward
+                     selection-first-batch-delete-forward))
+    (selection-first-test--with-buffer "abc def"
+      (selection-first-install-ranges '((a 2 2) (b 6 6)) 'a)
+      (selection-first-insert)
+      (let ((calls 0)
+            (selection-batch--plan-primitive-edit-function
+             (lambda (edit)
+               (cl-incf calls)
+               (if (= calls 2)
+                   (error "injected delete failure")
+                 (selection-batch--plan-primitive-edit edit)))))
+        (should-error (funcall command) :type 'error))
+      (should (equal "abc def" (buffer-string)))
+      (should (eq selection-first--state 'batch-insert))
+      (selection-first-batch-insert-string "X")
+      (should (equal "aXbc dXef" (buffer-string))))))
+
+(ert-deftest selection-first-batch-insert-one-undo-unit-per-intent ()
+  (selection-first-test--with-buffer "a b"
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (selection-first-insert)
+    (selection-first-batch-insert-string "x")
+    (selection-first-batch-insert-string "y")
+    (selection-first-exit-batch-insert)
+    (selection-first-undo)
+    (should (equal "xa xb" (buffer-string)))
+    (let ((last-command 'undo))
+      (selection-first-undo))
+    (should (equal "a b" (buffer-string)))
+    (should-not (selection-batch-active-p))
+    (should (eq selection-first--state 'normal))))
+
+(ert-deftest selection-first-batch-self-insert-rejects-rebound-control-event ()
+  (selection-first-test--with-buffer "a b"
+    (let ((old (local-key-binding (kbd "C-k"))))
+      (unwind-protect
+          (progn
+            (local-set-key (kbd "C-k") #'selection-first-batch-self-insert)
+            (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+            (selection-first-insert)
+            (let ((before (selection-first-current-snapshot))
+                  (window (selected-window))
+                  (old-buffer (window-buffer (selected-window))))
+              (unwind-protect
+                  (progn
+                    (set-window-buffer window (current-buffer))
+                    (condition-case nil
+                        (execute-kbd-macro (kbd "C-k"))
+                      (error nil)))
+                (set-window-buffer window old-buffer))
+              (should (equal "a b" (buffer-string)))
+              (should (equal before (selection-first-current-snapshot)))
+              (should (eq selection-first--state 'batch-insert))))
+        (local-set-key (kbd "C-k") old)))))
 
 (ert-deftest selection-first-native-once-collapses-calls-once-and-reimports ()
   (selection-first-test--with-buffer "aa aa"
