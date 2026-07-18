@@ -3,6 +3,8 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'selection-first)
+(require 'org)
+(require 'org-indent)
 
 (defmacro selection-first-test--with-buffer (text &rest body)
   (declare (indent 1) (debug t))
@@ -32,11 +34,43 @@
    (append (selection-batch-snapshot-selections
             (selection-first-current-snapshot)) nil)))
 
+(defmacro selection-first-test--with-org-indent-buffer (text &rest body)
+  (declare (indent 1) (debug t))
+  `(with-temp-buffer
+     (insert ,text)
+     (org-mode)
+     (org-indent-mode 1)
+     (buffer-enable-undo)
+     (setq buffer-undo-list nil)
+     (goto-char (point-min))
+     (selection-first-mode 1)
+     (unwind-protect (progn ,@body)
+       (selection-first-mode -1)
+       (when selection-batch--session
+         (selection-batch--cleanup selection-batch--session nil t))
+       (org-indent-mode -1))))
+
+(defun selection-first-test--org-indent-signature ()
+  "Return line-prefix and wrap-prefix values throughout the buffer."
+  (let (result)
+    (dotimes (offset (buffer-size) (nreverse result))
+      (let ((position (1+ offset)))
+        (push (list (get-text-property position 'line-prefix)
+                    (get-text-property position 'wrap-prefix))
+              result)))))
+
 (defvar selection-first-test--native-observation nil)
 
 (defvar selection-first-test--switch-destination nil)
 
 (defvar selection-first-test--unowned-command-calls 0)
+
+(defvar selection-first-test--org-outer-advice-calls 0)
+
+(defun selection-first-test--org-suppressing-outer-advice (_function &rest _arguments)
+  "Suppress Org's refresh to test fail-closed advice-chain validation."
+  (cl-incf selection-first-test--org-outer-advice-calls)
+  'suppressed)
 
 (defun selection-first-test--unowned-command ()
   "Record an unsupported command-loop dispatch and mutate at point."
@@ -575,6 +609,108 @@
     (should (equal "X\nYa\nX\nYb\n" (buffer-string)))
     (should (eq selection-first--state 'normal))
     (should (= 2 (selection-batch-count)))))
+
+(ert-deftest selection-first-org-indent-batch-command-loop-is-supported ()
+  (selection-first-test--with-org-indent-buffer "* A\nbody\n* B\nbody\n"
+    (selection-first-install-ranges '((a 5 5) (b 14 14)) 'a)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "i X <escape>")))
+    (should (equal "* A\nXbody\n* B\nXbody\n" (buffer-string)))
+    (should (eq selection-first--state 'normal))
+    (should (= 2 (selection-batch-count)))))
+
+(ert-deftest selection-first-org-indent-properties-refresh-after-rollback ()
+  (selection-first-test--with-org-indent-buffer "* A\nbody\n* B\nbody\n"
+    (org-indent-refresh-maybe (point-min) (point-max) 0)
+    (let ((before-text (buffer-string))
+          (before-properties (selection-first-test--org-indent-signature))
+          (original selection-batch--plan-primitive-edit-function)
+          (original-rollback
+           (symbol-function 'selection-batch-org--rollback-refresh))
+          (calls 0)
+          properties-differed
+          rollback-called)
+      (selection-first-install-ranges '((a 1 1) (b 10 10)) 'a)
+      (selection-first-insert)
+      (let ((selection-batch--plan-primitive-edit-function
+             (lambda (edit)
+               (cl-incf calls)
+               (if (= calls 2)
+                   (progn
+                     (setq properties-differed
+                           (not (equal before-properties
+                                       (selection-first-test--org-indent-signature))))
+                     (error "injected second primitive failure"))
+                 (funcall original edit)))))
+        (cl-letf (((symbol-function 'selection-batch-org--rollback-refresh)
+                   (lambda ()
+                     (setq rollback-called t)
+                     (funcall original-rollback))))
+          (should-error (selection-first-batch-insert-string "*")
+                        :type 'error)))
+      (should (= calls 2))
+      (should properties-differed)
+      (should rollback-called)
+      (should (equal before-text (buffer-string)))
+      (should (equal before-properties
+                     (selection-first-test--org-indent-signature))))))
+
+(ert-deftest selection-first-org-indent-rollback-refresh-widens-and-recomputes ()
+  (selection-first-test--with-org-indent-buffer "* A\nbody\n* B\nbody\n"
+    (org-indent-refresh-maybe (point-min) (point-max) 0)
+    (let ((expected (selection-first-test--org-indent-signature)))
+      (with-silent-modifications
+        (put-text-property 14 15 'line-prefix "STALE")
+        (put-text-property 14 15 'wrap-prefix "STALE"))
+      (narrow-to-region 1 10)
+      (selection-batch-org--rollback-refresh)
+      (should (= (point-min) 1))
+      (should (= (point-max) 10))
+      (save-restriction
+        (widen)
+        (should (equal expected
+                       (selection-first-test--org-indent-signature)))))))
+
+(ert-deftest selection-first-org-indent-adapter-rejects-changed-inner-chain ()
+  (selection-first-test--with-org-indent-buffer "* A\nbody\n* B\nbody\n"
+    (selection-first-install-ranges '((a 5 5) (b 14 14)) 'a)
+    (selection-first-insert)
+    (let ((selection-batch-org--raw-refresh-function #'ignore)
+          (before (buffer-string)))
+      (should-error (selection-first-batch-insert-string "X") :type 'error)
+      (should (equal before (buffer-string))))))
+
+(ert-deftest selection-first-org-indent-adapter-rejects-suppressing-outer-advice ()
+  (selection-first-test--with-org-indent-buffer "* A\nbody\n* B\nbody\n"
+    (selection-first-install-ranges '((a 5 5) (b 14 14)) 'a)
+    (selection-first-insert)
+    (let ((before (buffer-string))
+          (selection-first-test--org-outer-advice-calls 0))
+      (advice-add 'org-indent-refresh-maybe :around
+                  #'selection-first-test--org-suppressing-outer-advice)
+      (unwind-protect
+          (progn
+            (should-error (selection-first-batch-insert-string "X")
+                          :type 'error)
+            (should (equal before (buffer-string)))
+            ;; Validation runs before the first primitive, so suppression is
+            ;; detected without invoking the foreign advice at all.
+            (should (= 0 selection-first-test--org-outer-advice-calls)))
+        (advice-remove 'org-indent-refresh-maybe
+                       #'selection-first-test--org-suppressing-outer-advice)))))
+
+(ert-deftest selection-first-org-indent-adapter-unloads-cleanly ()
+  (unwind-protect
+      (progn
+        (should (advice-member-p #'selection-batch-org--refresh-around
+                                 'org-indent-refresh-maybe))
+        (unload-feature 'selection-batch-org t)
+        (should-not (advice-member-p #'selection-batch-org--refresh-around
+                                     'org-indent-refresh-maybe)))
+    (require 'selection-batch-org))
+  (should (advice-member-p #'selection-batch-org--refresh-around
+                           'org-indent-refresh-maybe)))
 
 (ert-deftest selection-first-batch-insert-command-loop-rejects-unsupported-keys ()
   (dolist (keys '("C-k" "TAB" "C-/" "C-x u" "C-c z"))

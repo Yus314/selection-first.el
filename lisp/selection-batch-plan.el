@@ -482,6 +482,45 @@ Return PLAN without modifying text, markers, globals, history, or views."
 (defvar-local selection-batch--change-ledger nil
   "Dynamically bound expected change notification for plan application.")
 
+(defvar-local selection-batch--trusted-property-rollbacks nil
+  "Rollback refresh functions registered by trusted property adapters.")
+
+(cl-defstruct (selection-batch--property-adapter
+               (:constructor selection-batch--property-adapter-create))
+  "Capability for one exact trusted property refresher and its rollback."
+  function rollback validator)
+
+(defvar selection-batch--property-adapters nil
+  "Registered trusted property-refresh capabilities.")
+
+(defun selection-batch--register-property-adapter
+    (function rollback &optional validator)
+  "Register exact FUNCTION with ROLLBACK and optional VALIDATOR capability."
+  (when selection-batch--change-ledger
+    (error "Cannot register a property adapter during plan application"))
+  (unless (functionp function)
+    (signal 'wrong-type-argument (list 'functionp function)))
+  (unless (functionp rollback)
+    (signal 'wrong-type-argument (list 'functionp rollback)))
+  (when (and validator (not (functionp validator)))
+    (signal 'wrong-type-argument (list 'functionp validator)))
+  (let ((adapter (selection-batch--property-adapter-create
+                  :function function :rollback rollback
+                  :validator validator)))
+    (push adapter selection-batch--property-adapters)
+    adapter))
+
+(defun selection-batch--unregister-property-adapter (adapter)
+  "Revoke trusted property-refresh capability ADAPTER."
+  (setq selection-batch--property-adapters
+        (delq adapter selection-batch--property-adapters)))
+
+(defun selection-batch--validate-property-adapters ()
+  "Fail before mutation when any registered adapter has become unsafe."
+  (dolist (adapter selection-batch--property-adapters)
+    (let ((validator (selection-batch--property-adapter-validator adapter)))
+      (when validator (funcall validator adapter)))))
+
 (defun selection-batch--change-ledger-before (beginning end)
   "Open the expected change notification at BEGINNING and END."
   ;; Emacs normally inhibits recursive modification hooks while calling a
@@ -528,6 +567,58 @@ Return PLAN without modifying text, markers, globals, history, or views."
         (plist-get selection-batch--change-ledger :chars-tick)
         (buffer-chars-modified-tick)))
 
+(defun selection-batch--call-trusted-property-refresh
+    (adapter function arguments)
+  "Call ADAPTER's trusted property FUNCTION with ARGUMENTS.
+
+Outside an active plan notification, call FUNCTION normally.  During one,
+FUNCTION may change only undo-suppressed properties: characters, narrowing,
+modified state, undo ownership, buffer ownership, and ledger phase must stay
+unchanged.  ADAPTER must be a registered capability for this exact FUNCTION;
+ordinary change hooks cannot nominate arbitrary functions during a plan."
+  (unless (and (memq adapter selection-batch--property-adapters)
+               (eq function
+                   (selection-batch--property-adapter-function adapter)))
+    (error "Unregistered or mismatched trusted property adapter"))
+  (if (not (and selection-batch--change-ledger
+                (eq (plist-get selection-batch--change-ledger :phase)
+                    'after-hooks)))
+      (apply function arguments)
+    (let ((buffer (current-buffer))
+          (narrowing (cons (point-min) (point-max)))
+          (modified-p (buffer-modified-p))
+          (undo-list buffer-undo-list)
+          (modified-tick (buffer-modified-tick))
+          (chars-tick (buffer-chars-modified-tick)))
+      (unless (and
+               (equal narrowing
+                      (plist-get selection-batch--change-ledger
+                                 :after-narrowing))
+               (= modified-tick
+                  (plist-get selection-batch--change-ledger :modified-tick))
+               (= chars-tick
+                  (plist-get selection-batch--change-ledger :chars-tick)))
+        (error "Dirty ledger before trusted property refresh"))
+      ;; Register compensation before calling the trusted refresher.  It may
+      ;; signal after a partial undo-suppressed property mutation.
+      (cl-pushnew (selection-batch--property-adapter-rollback adapter)
+                  selection-batch--trusted-property-rollbacks
+                  :test #'eq)
+      (prog1 (apply function arguments)
+        (unless (and (eq buffer (current-buffer))
+                     (eq (plist-get selection-batch--change-ledger :phase)
+                         'after-hooks)
+                     (equal narrowing (cons (point-min) (point-max)))
+                     (= chars-tick (buffer-chars-modified-tick))
+                     (eq undo-list buffer-undo-list)
+                     (equal modified-p (buffer-modified-p)))
+          (error "Trusted property refresh changed protected state"))
+        ;; Approve only the property tick produced by this exact wrapper.
+        ;; Any silent mutation in an earlier or later ordinary hook remains
+        ;; visible to this wrapper or the trailing ledger sentinel.
+        (setf (plist-get selection-batch--change-ledger :modified-tick)
+              (buffer-modified-tick))))))
+
 (defun selection-batch--change-ledger-after-last (&rest _)
   "Close a notification after every ordinary after-change hook has run."
   (unless (and (eq (plist-get selection-batch--change-ledger :phase) 'after-hooks)
@@ -540,6 +631,17 @@ Return PLAN without modifying text, markers, globals, history, or views."
                   (plist-get selection-batch--change-ledger :chars-tick)))
     (error "Missing or nested buffer change notification"))
   (setf (plist-get selection-batch--change-ledger :phase) 'done))
+
+(defun selection-batch--run-trusted-property-rollbacks ()
+  "Run every registered derived-property rollback refresh, then clear them."
+  (let (condition)
+    (dolist (function (prog1 selection-batch--trusted-property-rollbacks
+                        (setq selection-batch--trusted-property-rollbacks nil)))
+      (condition-case err
+          (funcall function)
+        ((error quit) (unless condition (setq condition err)))))
+    (when condition
+      (signal (car condition) (cdr condition)))))
 
 (defun selection-batch--change-ledger-call (function expected)
   "Call FUNCTION while accepting exactly EXPECTED, or no notification if nil."
@@ -691,6 +793,7 @@ package state from copied values.  Command hooks are never replayed."
     (when (eq (selection-batch--session-state session) 'applying)
       (user-error "A selection plan is already being applied"))
     (selection-batch-validate-plan plan)
+    (selection-batch--validate-property-adapters)
     (let* ((before (selection-batch-current-snapshot))
            (old-live (selection-batch--session-selections session))
            (old-primary (selection-batch--plan-copy-value
@@ -707,6 +810,7 @@ package state from copied values.  Command hooks are never replayed."
                         selection-batch-last-recipe))
            (old-refresh selection-batch--view-refresh-function)
            (old-destroy selection-batch--view-destroy-function)
+           (selection-batch--trusted-property-rollbacks nil)
            ;; Prepare every value that can fail validation before touching text.
            (edits (vconcat (mapcar #'selection-batch--copy-edit
                                    (append (selection-batch--plan-edits plan) nil))))
@@ -788,6 +892,7 @@ package state from copied values.  Command hooks are never replayed."
                    'selection-batch-last-recipe old-recipe)
                   (setq selection-batch--view-refresh-function old-refresh
                         selection-batch--view-destroy-function old-destroy)
+                  (selection-batch--run-trusted-property-rollbacks)
                   (when (functionp old-refresh) (funcall old-refresh session)))
               ((error quit) (setq restoration-error restore)))
             (when restoration-error

@@ -348,6 +348,129 @@
                      (selection-batch-plan-test--triples
                       (selection-batch-current-snapshot)))))))
 
+(ert-deftest selection-batch-explicit-trusted-property-refresh-is-accepted ()
+  (selection-batch-plan-test--with-session "abcdef" '((a 2 3)) 'a
+    (let* ((source (selection-batch-current-snapshot))
+           (plan (selection-batch-plan-test--plan
+                  source (list (selection-batch-plan-test--edit
+                                'a 0 2 3 "X" 2 3)) '((a 2 3))))
+           (refresh
+            (lambda (beginning end _old-length)
+              (with-silent-modifications
+                (put-text-property beginning end 'selection-derived t))))
+           (rollback
+            (lambda ()
+              (with-silent-modifications
+                (remove-text-properties (point-min) (point-max)
+                                        '(selection-derived nil)))))
+           (adapter (selection-batch--register-property-adapter
+                     refresh rollback)))
+      (unwind-protect
+          (progn
+            (add-hook
+             'after-change-functions
+             (lambda (&rest args)
+               (selection-batch--call-trusted-property-refresh
+                adapter refresh args))
+             0 t)
+            (selection-batch-apply-plan plan)
+            (should (equal "aXcdef" (buffer-string)))
+            (should (text-property-any 2 3 'selection-derived t)))
+        (selection-batch--unregister-property-adapter adapter)))))
+
+(ert-deftest selection-batch-untrusted-silent-property-after-trusted-is-rejected ()
+  (selection-batch-plan-test--with-session "abcdef" '((a 2 3)) 'a
+    (let* ((source (selection-batch-current-snapshot))
+           (before (selection-batch-current-snapshot))
+           (plan (selection-batch-plan-test--plan
+                  source (list (selection-batch-plan-test--edit
+                                'a 0 2 3 "X" 2 3)) '((a 2 3))))
+           (refresh
+            (lambda (&rest _)
+              (with-silent-modifications
+                (put-text-property 2 3 'selection-derived t))))
+           (rollback
+            (lambda ()
+              (with-silent-modifications
+                (remove-text-properties (point-min) (point-max)
+                                        '(selection-derived nil)))))
+           (adapter (selection-batch--register-property-adapter
+                     refresh rollback)))
+      (unwind-protect
+          (progn
+            (add-hook
+             'after-change-functions
+             (lambda (&rest args)
+               (selection-batch--call-trusted-property-refresh
+                adapter refresh args))
+             0 t)
+            (add-hook
+             'after-change-functions
+             (lambda (&rest _)
+               (with-silent-modifications
+                 (put-text-property 4 5 'read-only t)))
+             10 t)
+            (should-error (selection-batch-apply-plan plan) :type 'error)
+            (should (equal "abcdef" (buffer-string)))
+            (should-not (text-property-any (point-min) (point-max)
+                                           'selection-derived t))
+            (should (equal (selection-batch-plan-test--triples before)
+                           (selection-batch-plan-test--triples
+                            (selection-batch-current-snapshot)))))
+        (selection-batch--unregister-property-adapter adapter)))))
+
+(ert-deftest selection-batch-signalling-trusted-property-refresh-is-compensated ()
+  (selection-batch-plan-test--with-session "abcdef" '((a 2 3)) 'a
+    (let* ((source (selection-batch-current-snapshot))
+           (plan (selection-batch-plan-test--plan
+                  source (list (selection-batch-plan-test--edit
+                                'a 0 2 3 "X" 2 3)) '((a 2 3))))
+           (refresh
+            (lambda (&rest _)
+              (with-silent-modifications
+                (put-text-property 4 5 'selection-derived t))
+              (error "trusted refresh failed after mutation")))
+           (rollback
+            (lambda ()
+              (with-silent-modifications
+                (remove-text-properties (point-min) (point-max)
+                                        '(selection-derived nil)))))
+           (adapter (selection-batch--register-property-adapter
+                     refresh rollback)))
+      (unwind-protect
+          (progn
+            (add-hook
+             'after-change-functions
+             (lambda (&rest args)
+               (selection-batch--call-trusted-property-refresh
+                adapter refresh args))
+             0 t)
+            (should-error (selection-batch-apply-plan plan) :type 'error)
+            (should (equal "abcdef" (buffer-string)))
+            (should-not (text-property-any (point-min) (point-max)
+                                           'selection-derived t)))
+        (selection-batch--unregister-property-adapter adapter)))))
+
+(ert-deftest selection-batch-unregistered-hook-cannot-nominate-property-refresh ()
+  (selection-batch-plan-test--with-session "abcdef" '((a 2 3)) 'a
+    (let* ((source (selection-batch-current-snapshot))
+           (plan (selection-batch-plan-test--plan
+                  source (list (selection-batch-plan-test--edit
+                                'a 0 2 3 "X" 2 3)) '((a 2 3)))))
+      (add-hook
+       'after-change-functions
+       (lambda (&rest args)
+         (selection-batch--call-trusted-property-refresh
+          nil
+          (lambda (&rest _)
+            (with-silent-modifications
+              (put-text-property 4 5 'read-only t)))
+          args))
+       0 t)
+      (should-error (selection-batch-apply-plan plan) :type 'error)
+      (should (equal "abcdef" (buffer-string)))
+      (should-not (text-property-any (point-min) (point-max) 'read-only t)))))
+
 (ert-deftest selection-batch-hook-widened-edit-rolls-back-outside-narrowing ()
   (selection-batch-plan-test--with-session "0123456789" '((a 3 4)) 'a
     (narrow-to-region 2 7)

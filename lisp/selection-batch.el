@@ -11,6 +11,7 @@
 
 (require 'selection-batch-core)
 (require 'selection-batch-plan)
+(require 'selection-batch-org)
 (require 'selection-batch-ui)
 (require 'selection-batch-operators)
 

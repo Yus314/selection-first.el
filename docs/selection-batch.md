@@ -114,13 +114,25 @@ read-only targets, boundaries, collisions, and result ownership before text is
 committed. During apply, a buffer-local change-hook ledger brackets ordinary
 before/after-change hooks by depth and accepts only each primitive's
 deterministic delete and insert notifications. Wrong, missing, extra, nested,
-widened-outside, and hook-driven property changes are rejected; observation
-hooks still see the real primitive sequence. Verification uses notifications
-and modification ticks, not a whole-buffer copy or comparison. An error or quit
-rolls back buffer text/properties and semantic session state, but not external
-side effects performed by user hooks. A
-compensation failure destroys the session rather than retaining invalid live
-markers.
+widened-outside, and generic hook-driven property changes are rejected;
+observation hooks still see the real primitive sequence. An exact adapter may
+wrap one named derived-property refresher, but it must hold a capability
+registered before plan application, match that capability's exact function
+identity, prove that characters, narrowing, modified state, undo ownership,
+buffer ownership, and ledger phase are unchanged, and register a recomputation
+for later transaction rollback. Ordinary hooks cannot register or nominate a
+new trusted refresher while a plan is active.
+The only current exception is Org's unadvised `org-indent-refresh-maybe`, which
+maintains its derived `line-prefix` and `wrap-prefix` presentation properties.
+The adapter captures that exact function identity, fails closed if an inner
+advice chain is already present or later changes, and widens only while
+recomputing those derived properties after rollback.
+Verification uses notifications and modification ticks, not a whole-buffer copy
+or comparison. An error or quit rolls back buffer text, undo-recorded
+properties, trusted derived properties, and semantic session state, but not
+external side effects—or undo-suppressed mutations—performed by arbitrary user
+hooks. A compensation failure destroys the session rather than retaining
+invalid live markers.
 
 This first MVP intentionally has no abbrev, electric-pair, auto-fill, CAPF,
 snippet, or IME preedit integration. Those features require explicit future

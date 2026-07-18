@@ -3,6 +3,17 @@
 (require 'ert)
 (require 'selection-first)
 
+(ert-deftest selection-batch-org-deferred-unload-does-not-break-later-org-load ()
+  (should-not (featurep 'org-indent))
+  (should (memq #'selection-batch-org--after-load after-load-functions))
+  (unload-feature 'selection-batch-org t)
+  (should-not (memq #'selection-batch-org--after-load after-load-functions))
+  (should (require 'org-indent nil t))
+  (should (featurep 'org-indent))
+  (should (require 'selection-batch-org nil t))
+  (should (advice-member-p #'selection-batch-org--refresh-around
+                           'org-indent-refresh-maybe)))
+
 (ert-deftest selection-first-standalone-load-is-passive ()
   (should (featurep 'selection-batch))
   (should (featurep 'selection-first))
