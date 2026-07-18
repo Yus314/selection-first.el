@@ -1,5 +1,8 @@
 ;;; selection-batch-ui.el --- Selection batch user interface -*- lexical-binding: t; -*-
 
+;; Copyright (C) 2026 Yus314
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;;; Commentary:
 ;; Replaceable derived views and the short-lived transaction keymap.  No
 ;; overlay is part of the selection model; deleting every overlay cannot alter

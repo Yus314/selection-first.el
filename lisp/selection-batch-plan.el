@@ -1,4 +1,7 @@
-;;; selection-batch-plan.el --- Immutable atomic edit plans -*- lexical-binding: t; -*-
+;;; selection-batch-plan.el --- Immutable edit planning -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 Yus314
+;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
 ;; Pure, defensively copied edit descriptors and the single-buffer transaction

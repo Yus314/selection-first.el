@@ -87,5 +87,5 @@ is required during this isolated phase.
 Before Home Manager activation, require zero correctness/lifecycle incidents,
 30 total and 10 plural episodes, prompt cancellation/undo/buffer-kill/restart
 coverage, no sensitive logging, and a reviewed clean candidate diff. Build the
-lawliet user activation package from the clean candidate branch and inspect its
+target user activation package from the clean candidate branch and inspect its
 closure diff before applying it; do not run a full NixOS switch for this phase.

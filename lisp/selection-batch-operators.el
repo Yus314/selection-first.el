@@ -1,4 +1,7 @@
-;;; selection-batch-operators.el --- Typed selection batch operators -*- lexical-binding: t; -*-
+;;; selection-batch-operators.el --- Batch operators -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 Yus314
+;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
 ;; Pure planners for fixed batch operations.  Public text commands snapshot once,

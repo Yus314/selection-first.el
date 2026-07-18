@@ -8,7 +8,7 @@ The editing model is **select first, operate second**. A singleton uses ordinary
 
 Pre-release. The implementation is dogfooded and has executable correctness, packaging, lifecycle, and performance gates, but its public API and key grammar may still change.
 
-This repository is currently local and has not been published. A redistribution license has not yet been selected.
+Licensed under GPL-3.0-or-later.
 
 ## Requirements
 
@@ -85,7 +85,7 @@ The benchmark gates are regression guards, not cross-machine latency promises.
 lisp/      package sources
 test/      ERT, smoke, and benchmark fixtures
 scripts/   local quality-gate entry points
-docs/      design and rollout notes
+docs/      design and historical rollout notes
 examples/  minimal configurations
 ```
 

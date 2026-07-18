@@ -1,4 +1,7 @@
 ;;; selection-batch.el --- Batch editing over explicit selections -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 Yus314
+;; SPDX-License-Identifier: GPL-3.0-or-later
 ;; Package-Requires: ((emacs "31.0"))
 
 ;;; Commentary:

@@ -1,4 +1,7 @@
-;;; selection-batch-core.el --- Selection batch state -*- lexical-binding: t; -*-
+;;; selection-batch-core.el --- Ordered selection transaction core -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 Yus314
+;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
 ;; Integer snapshots, live selection sessions, providers, and pure selection

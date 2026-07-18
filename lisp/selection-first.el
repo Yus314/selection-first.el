@@ -1,5 +1,14 @@
 ;;; selection-first.el --- Meow-independent selection-first frontend -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 Yus314
+
+;; Author: Yus314 <shizhaoyoujie@gmail.com>
+;; Maintainer: Yus314 <shizhaoyoujie@gmail.com>
+;; Version: 0.1.0-pre
 ;; Package-Requires: ((emacs "31.0"))
+;; Keywords: editing, convenience
+;; URL: https://github.com/Yus314/selection-first.el
+;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
 ;; A small modal frontend over selection-batch.  It presents singleton native
