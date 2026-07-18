@@ -1,0 +1,94 @@
+# selection-first.el
+
+A selection-first modal editor for Emacs 31, backed by an ordered, single-buffer SelectionSet engine.
+
+The editing model is **select first, operate second**. A singleton uses ordinary point/mark state; two or more selections become an explicit `selection-batch` session. Text changes are planned once and applied atomically—commands are never replayed once per selection.
+
+## Status
+
+Pre-release. The implementation is dogfooded and has executable correctness, packaging, lifecycle, and performance gates, but its public API and key grammar may still change.
+
+This repository is currently local and has not been published. A redistribution license has not yet been selected.
+
+## Requirements
+
+- Emacs 31.0 or newer
+- No mandatory third-party packages
+- Meow is optional and isolated in `selection-batch-meow.el`
+
+## Quick start
+
+Add `lisp/` to `load-path`, then:
+
+```elisp
+(require 'selection-first)
+(selection-first-global-mode 1)
+```
+
+For a single buffer:
+
+```elisp
+(selection-first-mode 1)
+```
+
+A minimal `use-package` example is in [`examples/minimal-init.el`](examples/minimal-init.el).
+
+## Core grammar
+
+| Key | Operation |
+|---|---|
+| `d` / `n` | select previous / next character |
+| `t` / `s` | move each cursor to previous / next logical line |
+| `D` / `N`, `T` / `S` | extend character / line selections |
+| `b` / `w` | previous / next word boundary |
+| `;` | reverse anchor and cursor |
+| `SPC n` / `SPC p` / `SPC a` | gather next / previous / all equal occurrences |
+| `SPC k` / `SPC d` | keep / drop selections matching a regexp |
+| `p` / `r` | atomic delete / fixed replace |
+| `I` / `A` | fixed insertion before / after every selection |
+| `x` / `y` | vector copy / broadcast-or-pairwise paste |
+| `.` | repeat the last semantic recipe |
+| `SPC u` / `SPC U` | selection-only undo / redo |
+| `u` | one whole-buffer undo unit, then collapse |
+| `i` / `a` | native insert before / append after a singleton |
+| `q` | collapse to the primary native region |
+| `:` / `M-x` | execute one native key sequence / command |
+| `?` | display the canonical grammar |
+
+## Design constraints
+
+- One editable text buffer per selection set
+- Immutable edit plans and atomic application
+- Explicit ownership and generation checks
+- No arbitrary command replay
+- No implicit multi-buffer or LSP fanout
+- Derived overlays are views, never selection state
+- Native command handoff preserves Emacs command identity, disabled-command handling, prefixes, keyboard macros, recursive prompts, and error/quit behavior
+
+See [`docs/selection-batch.md`](docs/selection-batch.md) for the detailed model and limitations.
+
+## Development
+
+```bash
+make test
+make compile
+make benchmark
+make smoke
+nix flake check path:.
+```
+
+The benchmark gates are regression guards, not cross-machine latency promises.
+
+## Repository layout
+
+```text
+lisp/      package sources
+test/      ERT, smoke, and benchmark fixtures
+scripts/   local quality-gate entry points
+docs/      design and rollout notes
+examples/  minimal configurations
+```
+
+## Provenance
+
+This repository was extracted from the qualified `selection-first-dogfood` branch of the author's dotfiles. See [`PROVENANCE.md`](PROVENANCE.md).

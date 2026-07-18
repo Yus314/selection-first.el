@@ -1,0 +1,7 @@
+.dir-locals.el
+*.elc
+/result
+result
+.direnv/
+.envrc
+.DS_Store
