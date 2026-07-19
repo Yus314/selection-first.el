@@ -67,6 +67,15 @@
                   (selection-first-native-gui-smoke--assert
                    (equal '(9 13 15) positions)
                    (format "native endpoints after motion: %S" positions)))
+                (selection-first-primary-next)
+                (redisplay t)
+                (selection-first-native-gui-smoke--assert
+                 (and (= 9 (point)) (= 8 (mark)))
+                 "normal point/mark did not project the rotated primary")
+                (selection-first-native-gui-smoke--assert
+                 (equal '(5 13 15)
+                        (selection-first-native-gui-smoke--positions window))
+                 "rotated extras do not exclude new/include old primary")
                 (when-let* ((pause-text (getenv "SELECTION_FIRST_GUI_PAUSE"))
                             (pause (string-to-number pause-text)))
                   (selection-first-native-gui-smoke--log
@@ -100,7 +109,7 @@
                 (run-hooks 'post-command-hook)
                 (redisplay t)
                 (selection-first-native-gui-smoke--assert
-                 (equal '(9 13 15)
+                 (equal '(5 13 15)
                         (selection-first-native-gui-smoke--positions window))
                  "extras were not reinstalled on owner return")
                 (selection-first-native-gui-smoke--assert
@@ -114,7 +123,7 @@
                  (eq 'bar (window-cursor-type window))
                  "primary cursor type was not restored after cleanup")
                 (selection-first-native-gui-smoke--log
-                 "ok extras=3 motion=1 leave-return=1 cleanup=1")))
+                 "ok extras=3 motion=1 rotation=1 leave-return=1 cleanup=1")))
           (when selection-batch--session
             (ignore-errors (selection-first-collapse)))
           (when (window-live-p other) (delete-window other))

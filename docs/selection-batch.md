@@ -32,6 +32,7 @@ The implemented DVP-oriented normal grammar is intentionally small:
 | extend | `T` / `S` | extend cursor to the previous / next logical line |
 | move | `b` / `w` | select to previous / next word boundary |
 | direction | `;` | reverse anchor and cursor |
+| primary | `]` / `[` | rotate to next / previous ordered primary, with wrap |
 | gather | `SPC n` / `SPC p` | add next / previous unselected equal occurrence |
 | gather | `SPC a` | gather every occurrence equal to primary |
 | refine | `SPC k` / `SPC d` | keep / drop selections matching a regexp |
@@ -71,9 +72,19 @@ selection sets are rejected before installation. Matching uses Emacs's
 non-overlapping literal `search-forward` semantics. `SPC a` remains the explicit
 all-occurrences operation.
 
+Primary rotation follows SelectionSet vector order, not textual position. It
+preserves selection IDs, directions, order, text, and cardinality while moving
+native point/mark to the chosen primary and rendering the old primary as an
+extra cursor. A singleton rotation is a semantic no-op.
+
 Selection-only history is available with `SPC u` / `SPC U` after a plural session
-has recorded a subsequent transform. The initial singleton-to-plural promotion
-has no backend history entry; use `SPC q` to abandon that first gathered set.
+has recorded a subsequent transform. The frontend exclusively owns this history;
+its transforms and restorations use the kernel's unrecorded transactional path,
+while direct `selection-batch` transforms retain independent backend history.
+Singleton-to-plural promotion is recorded in frontend history, so `SPC u` can
+return to the original native singleton and `SPC U` can restore the plural set.
+Use `SPC q` when the set should instead be abandoned without recording another
+transition.
 Selection undo/redo never changes buffer text and each restoration advances the
 snapshot generation. Any successful operator plan clears both selection history
 stacks before returning; failed plans restore them. Calling selection history
@@ -81,9 +92,10 @@ history from a non-owner buffer errors without collapsing or mutating the real
 owner. Plain `u` remains whole-buffer text undo and tears down plural state
 before returning to a singleton.
 
-The mode-line shows `Sel N:<count>`, `Sel BI:<count>`, `Sel I`, or `Sel Native`.
-`Sel BI:<count>` identifies closed transactional plural insertion ownership;
-the count is the number of carets. Both native
+The mode-line shows `Sel N:1`, `Sel N:<ordinal>/<count>`,
+`Sel BI:<ordinal>/<count>`, `Sel I`, or `Sel Native`. The one-based ordinal
+follows SelectionSet vector order. `Sel BI:<ordinal>/<count>` identifies closed
+transactional plural insertion ownership. Both native
 handoff routes collapse plural state, invoke one command exactly once, and then
 restore normal state in the source buffer only.
 

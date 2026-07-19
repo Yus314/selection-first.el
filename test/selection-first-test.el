@@ -34,6 +34,16 @@
    (append (selection-batch-snapshot-selections
             (selection-first-current-snapshot)) nil)))
 
+(defun selection-first-test--selection-state ()
+  "Capture exact frontend and installed selection state for atomicity tests."
+  (list :snapshot (selection-first-current-snapshot)
+        :point (point)
+        :mark (mark t)
+        :mark-active mark-active
+        :session selection-batch--session
+        :history (copy-tree selection-first--selection-history)
+        :redo (copy-tree selection-first--selection-redo)))
+
 (defmacro selection-first-test--with-org-indent-buffer (text &rest body)
   (declare (indent 1) (debug t))
   `(with-temp-buffer
@@ -321,7 +331,7 @@
       (selection-first-gather-same-all)
       (selection-first-reverse)
       (should selection-first--selection-history)
-      (should (selection-batch--session-history selection-batch--session))
+      (should-not (selection-batch--session-history selection-batch--session))
       (selection-first-replace "zz")
       (should-not selection-first--selection-history)
       (should-not selection-first--selection-redo)
@@ -421,6 +431,147 @@
     (should (equal '((a 2 3) (b 5 6)) (selection-first-test--triples)))
     (selection-first-backward-char)
     (should (equal '((a 2 1) (b 5 4)) (selection-first-test--triples)))))
+
+(ert-deftest selection-first-primary-rotation-preserves-set-and-projects-native-primary ()
+  (selection-first-test--with-buffer "abcdefghij"
+    (selection-first-install-ranges '((left 4 2) (middle 5 7) (right 10 8)) 'left)
+    (let ((text (buffer-string))
+          (triples (selection-first-test--triples)))
+      (selection-first-primary-next)
+      (should (equal triples (selection-first-test--triples)))
+      (should (eq 'middle (selection-batch-snapshot-primary-id
+                           (selection-first-current-snapshot))))
+      (should (= 7 (point)))
+      (should (= 5 (mark)))
+      (selection-first-primary-previous)
+      (should (eq 'left (selection-batch-snapshot-primary-id
+                         (selection-first-current-snapshot))))
+      (should (= 2 (point)))
+      (should (= 4 (mark)))
+      (should (equal text (buffer-string))))))
+
+(ert-deftest selection-first-primary-rotation-keys-wrap-and-history-roundtrips ()
+  (selection-first-test--with-buffer "abcdefghij"
+    (selection-first-install-ranges '((a 1 3) (b 4 6) (c 9 7)) 'c)
+    (let ((triples (selection-first-test--triples)))
+      (command-execute (key-binding (kbd "]")))
+      (should (eq 'a (selection-batch-snapshot-primary-id
+                      (selection-first-current-snapshot))))
+      (should (equal triples (selection-first-test--triples)))
+      (command-execute (key-binding (kbd "[")))
+      (should (eq 'c (selection-batch-snapshot-primary-id
+                      (selection-first-current-snapshot))))
+      (should (equal triples (selection-first-test--triples)))
+      (selection-first-selection-undo)
+      (should (eq 'a (selection-batch-snapshot-primary-id
+                      (selection-first-current-snapshot))))
+      (should (equal triples (selection-first-test--triples)))
+      (selection-first-selection-redo)
+      (should (eq 'c (selection-batch-snapshot-primary-id
+                      (selection-first-current-snapshot))))
+      (should (equal triples (selection-first-test--triples))))))
+
+(ert-deftest selection-first-primary-rotation-singleton-is-semantic-noop ()
+  (selection-first-test--with-buffer "abc"
+    (selection-first-test--select 3 1)
+    (let ((before (selection-first-current-snapshot)))
+      (selection-first-primary-next)
+      (selection-first-primary-previous)
+      (should-not (selection-batch-active-p))
+      (should (equal before (selection-first-current-snapshot)))
+      (should-not selection-first--selection-history))))
+
+(ert-deftest selection-first-primary-rotation-inactive-mark-is-exact-noop ()
+  (selection-first-test--with-buffer "abc"
+    (goto-char 2)
+    (set-marker (mark-marker) nil)
+    (setq mark-active nil
+          selection-first--selection-history nil
+          selection-first--selection-redo nil)
+    (dolist (action (list #'selection-first-primary-next
+                          #'selection-first-primary-previous
+                          (lambda () (command-execute (key-binding (kbd "]"))))
+                          (lambda () (command-execute (key-binding (kbd "["))))))
+      (funcall action)
+      (should (= 2 (point)))
+      (should-not (mark t))
+      (should-not mark-active)
+      (should-not (selection-batch-active-p))
+      (should-not selection-first--selection-history)
+      (should-not selection-first--selection-redo))))
+
+(ert-deftest selection-first-rotation-history-is-frontend-owned-only ()
+  (selection-first-test--with-buffer "abcdef"
+    (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
+    (selection-first-primary-next)
+    (should selection-first--selection-history)
+    (should-not (selection-batch--session-history selection-batch--session))
+    (should-not (selection-batch--session-redo selection-batch--session))
+    (selection-first-selection-undo)
+    (should selection-first--selection-redo)
+    (should-not (selection-batch--session-history selection-batch--session))
+    (should-not (selection-batch--session-redo selection-batch--session))
+    (selection-first-selection-redo)
+    (should-not (selection-batch--session-history selection-batch--session))
+    (should-not (selection-batch--session-redo selection-batch--session))))
+
+(ert-deftest selection-first-invalid-history-limit-blocks-rotate-before-mutation ()
+  (dolist (invalid '(bad -1))
+    (selection-first-test--with-buffer "abcdef"
+      (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
+      (let ((before (selection-first-test--selection-state))
+            (selection-batch-history-limit invalid))
+        (should-error (selection-first-primary-next) :type 'user-error)
+        (should (equal before (selection-first-test--selection-state)))))))
+
+(ert-deftest selection-first-invalid-history-limit-blocks-gather-before-promotion ()
+  (dolist (invalid '(bad -1))
+    (selection-first-test--with-buffer "aa aa"
+      (selection-first-test--select 1 3)
+      (let ((before (selection-first-test--selection-state))
+            (selection-batch-history-limit invalid))
+        (should-error (selection-first-gather-same-all) :type 'user-error)
+        (should (equal before (selection-first-test--selection-state)))))))
+
+(ert-deftest selection-first-invalid-history-limit-blocks-undo-before-mutation ()
+  (dolist (invalid '(bad -1))
+    (selection-first-test--with-buffer "abcdef"
+      (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
+      (selection-first-primary-next)
+      (let ((before (selection-first-test--selection-state))
+            (selection-batch-history-limit invalid))
+        (should-error (selection-first-selection-undo) :type 'user-error)
+        (should (equal before (selection-first-test--selection-state)))))))
+
+(ert-deftest selection-first-invalid-history-limit-blocks-redo-before-mutation ()
+  (dolist (invalid '(bad -1))
+    (selection-first-test--with-buffer "abcdef"
+      (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
+      (selection-first-primary-next)
+      (selection-first-selection-undo)
+      (let ((before (selection-first-test--selection-state))
+            (selection-batch-history-limit invalid))
+        (should-error (selection-first-selection-redo) :type 'user-error)
+        (should (equal before (selection-first-test--selection-state)))))))
+
+(ert-deftest selection-first-primary-rotation-refresh-failure-compensates ()
+  (selection-first-test--with-buffer "abcdefghij"
+    (selection-first-install-ranges '((a 1 3) (b 4 6) (c 9 7)) 'a)
+    (let ((before (selection-first-current-snapshot))
+          (history (copy-sequence selection-first--selection-history))
+          (calls 0)
+          (refresh (symbol-function 'selection-batch--refresh-derived-view)))
+      (cl-letf (((symbol-function 'selection-batch--refresh-derived-view)
+                 (lambda (session)
+                   (cl-incf calls)
+                   (if (= calls 1) (error "injected refresh failure")
+                     (funcall refresh session)))))
+        (should-error (selection-first-primary-next) :type 'error))
+      (should (= calls 2))
+      (should (equal before (selection-first-current-snapshot)))
+      (should (equal history selection-first--selection-history))
+      (should (= 3 (point)))
+      (should (= 1 (mark))))))
 
 (ert-deftest selection-first-extend-and-reverse-preserve-main-and-direction ()
   (selection-first-test--with-buffer "abcdef"
@@ -2379,6 +2530,9 @@
       (selection-first--print-help)
       (goto-char (point-min))
       (should (search-forward "SPC a" nil t))
+      (goto-char (point-min))
+      (should (search-forward "]" nil t))
+      (should (search-forward "Next primary" nil t))
       (should (search-forward "Native key sequence" nil t)))))
 
 (ert-deftest selection-first-lighter-shows-state-and-cardinality ()
@@ -2386,7 +2540,12 @@
     (should (equal " Sel N:1" (selection-first--lighter)))
     (selection-first-test--select 1 3)
     (selection-first-gather-same-all)
-    (should (equal " Sel N:2" (selection-first--lighter)))
+    (should (equal " Sel N:1/2" (selection-first--lighter)))
+    (selection-first-primary-next)
+    (should (equal " Sel N:2/2" (selection-first--lighter)))
+    (selection-first-insert)
+    (should (equal " Sel BI:2/2" (selection-first--lighter)))
+    (selection-first-exit-batch-insert)
     (selection-first-collapse)
     (selection-first-insert)
     (should (equal " Sel I" (selection-first--lighter)))

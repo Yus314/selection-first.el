@@ -47,11 +47,16 @@ done
 [[ -n $window_id ]]
 
 # These are actual X11 key events, not direct Lisp calls: gather all equal
-# selections through `SPC a', then move all selections through `n'.
+# selections through `SPC a', move all selections through `n', then rotate the
+# primary through `]'.
 xdotool windowfocus --sync "$window_id" \
   key --window "$window_id" --delay 150 --clearmodifiers space a \
-  key --window "$window_id" --delay 150 --clearmodifiers n
+  key --window "$window_id" --delay 150 --clearmodifiers n \
+  key --window "$window_id" --delay 150 --clearmodifiers bracketright
 import -window "$window_id" "$screenshot"
+# Pixels prove that all three cursor boxes remain rendered after rotation. Role
+# identity is established separately by the fixture's Lisp point/mark and
+# `window-extra-cursors' assertions.
 pixel_result=$(python3 "$root/test/assert-physical-cursors.py" \
   "$screenshot" '32:71,80:71,128:71')
 

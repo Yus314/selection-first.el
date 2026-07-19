@@ -42,6 +42,7 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `D` / `N`, `T` / `S` | extend character / line selections |
 | `b` / `w` | previous / next word boundary |
 | `;` | reverse anchor and cursor |
+| `]` / `[` | rotate primary to next / previous ordered selection, with wrap |
 | `SPC n` / `SPC p` / `SPC a` | gather next / previous / all equal occurrences |
 | `SPC k` / `SPC d` | keep / drop selections matching a regexp |
 | `p` / `r` | atomic delete / fixed replace |
@@ -84,6 +85,9 @@ Undo size limits are lifted buffer-locally only for the live episode and restore
 at exit, trading bounded episode-duration memory growth for exact one-step undo.
 Reversing selections with `;` swaps their anchor and cursor, and therefore swaps
 the insertion positions targeted by `i` and `a`.
+Rotating the primary with `]` or `[` preserves the ordered selection vector and
+only changes which member projects to native point/mark. The prior primary is
+then rendered as a secondary native extra cursor.
 
 Plan primitives use a scoped change-hook ledger, not whole-buffer comparison.
 Ordinary hooks still run; unexpected or nested text/property notifications roll

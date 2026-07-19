@@ -390,6 +390,25 @@
       (should (eq 'b (selection-batch-snapshot-primary-id forward)))
       (should (eq 'c (selection-batch-snapshot-primary-id backward))))))
 
+(ert-deftest selection-batch-direct-primary-rotation-retains-backend-history ()
+  (selection-batch-test--with-buffer "abc"
+    (selection-batch-install-snapshot
+     (selection-batch-test--snapshot
+      (current-buffer) '((a 1 1) (b 2 2) (c 3 3)) 'a))
+    (selection-batch-apply-transform #'selection-batch-transform-rotate-primary)
+    (should (eq 'b (selection-batch-snapshot-primary-id
+                    (selection-batch-current-snapshot))))
+    (should (= 1 (length (selection-batch--session-history
+                          selection-batch--session))))
+    (selection-batch-selection-undo)
+    (should (eq 'a (selection-batch-snapshot-primary-id
+                    (selection-batch-current-snapshot))))
+    (should (= 1 (length (selection-batch--session-redo
+                          selection-batch--session))))
+    (selection-batch-selection-redo)
+    (should (eq 'b (selection-batch-snapshot-primary-id
+                    (selection-batch-current-snapshot))))))
+
 (ert-deftest selection-batch-history-noop-failure-and-redo-clearing ()
   (selection-batch-test--with-buffer "abc"
     (selection-batch-install-snapshot

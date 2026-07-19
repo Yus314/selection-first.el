@@ -1184,19 +1184,31 @@ model slots, generation, and derived view before the candidate is detached."
       (cl-subseq (cons (selection-batch--copy-snapshot snapshot) history)
                  0 (min limit (1+ (length history)))))))
 
-(defun selection-batch-apply-transform (transform &rest arguments)
-  "Apply pure TRANSFORM with ARGUMENTS to the current selection session."
+(defun selection-batch--apply-transform (record-history transform arguments)
+  "Apply TRANSFORM with ARGUMENTS, recording history when RECORD-HISTORY."
   (let* ((session (selection-batch--owner-session t))
          (before (selection-batch-current-snapshot))
          (candidate (apply transform before arguments))
          (after (selection-batch-normalize-snapshot candidate 'reject)))
     (unless (equal before after)
-      (let ((new-history (selection-batch--history-push
-                          before (selection-batch--session-history session))))
+      (let ((new-history
+             (and record-history
+                  (selection-batch--history-push
+                   before (selection-batch--session-history session)))))
         (selection-batch--replace-with-snapshot session after)
-        (setf (selection-batch--session-history session) new-history
-              (selection-batch--session-redo session) nil)))
+        (when record-history
+          (setf (selection-batch--session-history session) new-history
+                (selection-batch--session-redo session) nil))))
     (selection-batch-current-snapshot)))
+
+(defun selection-batch-apply-transform (transform &rest arguments)
+  "Apply pure TRANSFORM with ARGUMENTS and record backend selection history."
+  (selection-batch--apply-transform t transform arguments))
+
+(defun selection-batch-apply-transform-unrecorded (transform &rest arguments)
+  "Transactionally apply TRANSFORM with ARGUMENTS without backend history.
+This is intended for frontends that exclusively own their selection history."
+  (selection-batch--apply-transform nil transform arguments))
 
 (defun selection-batch-selection-undo ()
   "Undo one selection-only transformation."

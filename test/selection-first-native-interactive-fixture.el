@@ -4,7 +4,7 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
-;; Start a real graphical Emacs with this file, send `SPC a' and `n' through
+;; Start a real graphical Emacs with this file, send `SPC a', `n', and `]' through
 ;; X11, then call `selection-first-native-interactive-verify' through
 ;; emacsclient.  No personal configuration or document contents are used.
 
@@ -43,9 +43,11 @@
                        (selection-first--own-session-p)
                        (= 3 (selection-batch-count)))
             (error "interactive plural session is not live"))
-          (unless (equal '(10 16)
+          (unless (and (= 10 (point)) (= 9 (mark)))
+            (error "interactive primary did not rotate to the second selection"))
+          (unless (equal '(4 16)
                          (selection-first-native-interactive--positions window))
-            (error "interactive extra endpoints differ"))
+            (error "interactive rotated extra endpoints differ"))
           (unless (eq 'box (window-cursor-type window))
             (error "interactive primary cursor is not box"))
           (setq away (generate-new-buffer " *selection-first-native-away*"))
@@ -58,7 +60,7 @@
             (error "interactive ownership leave did not clean up"))
           (select-window window)
           (run-hooks 'post-command-hook)
-          (unless (and (equal '(10 16)
+          (unless (and (equal '(4 16)
                               (selection-first-native-interactive--positions window))
                        (eq 'box (window-cursor-type window)))
             (error "interactive owner return did not reinstall"))
@@ -69,7 +71,7 @@
           (when (window-live-p other) (delete-window other))
           (when (buffer-live-p away) (kill-buffer away))
           (selection-first-native-interactive--log
-           "ok command-loop=1 extras=2 leave-return=1 cleanup=1")))
+           "ok command-loop=1 rotation=1 extras=2 leave-return=1 cleanup=1")))
     ((error quit)
      (selection-first-native-interactive--log
       (format "fail type=%S data=%S" (car err) (cdr err)))

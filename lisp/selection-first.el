@@ -148,13 +148,19 @@ The plist contains `:goals' and the successful result `:fingerprint'.")
   (setq selection-first--selection-history nil
         selection-first--selection-redo nil))
 
-(defun selection-first--bounded-cons (snapshot history)
-  "Prepend SNAPSHOT to HISTORY while respecting the configured history limit."
-  (let ((limit selection-batch-history-limit))
-    (cond
-     ((= limit 0) nil)
-     ((< (length history) limit) (cons snapshot history))
-     (t (cl-subseq (cons snapshot history) 0 limit)))))
+(defun selection-first--valid-history-limit ()
+  "Return the validated shared selection history limit."
+  (unless (and (integerp selection-batch-history-limit)
+               (>= selection-batch-history-limit 0))
+    (user-error "`selection-batch-history-limit' must be a non-negative integer"))
+  selection-batch-history-limit)
+
+(defun selection-first--bounded-cons (snapshot history limit)
+  "Prepend SNAPSHOT to HISTORY, bounded by validated integer LIMIT."
+  (cond
+   ((= limit 0) nil)
+   ((< (length history) limit) (cons snapshot history))
+   (t (cl-subseq (cons snapshot history) 0 limit))))
 
 (defconst selection-first--vertical-commands
   '(selection-first-previous-line
@@ -300,12 +306,12 @@ Each range is (ID ANCHOR CURSOR).  PRIMARY-ID defaults to the first ID."
        (equal (selection-batch-snapshot-selections left)
               (selection-batch-snapshot-selections right))))
 
-(defun selection-first--record-selection-transition (before after)
-  "Record a successful selection-only transition from BEFORE to AFTER."
+(defun selection-first--record-selection-transition (before after limit)
+  "Record a transition from BEFORE to AFTER using validated LIMIT."
   (unless (selection-first--snapshot-semantic-equal-p before after)
     (setq selection-first--selection-history
           (selection-first--bounded-cons
-           before selection-first--selection-history)
+           before selection-first--selection-history limit)
           selection-first--selection-redo nil)))
 
 (defun selection-first--apply-transform-raw (transform arguments)
@@ -313,16 +319,17 @@ Each range is (ID ANCHOR CURSOR).  PRIMARY-ID defaults to the first ID."
   (selection-first--collapse-foreign-session)
   (if (selection-first--own-session-p)
       (selection-first--reconcile-installed-snapshot
-       (apply #'selection-batch-apply-transform transform arguments))
+       (apply #'selection-batch-apply-transform-unrecorded transform arguments))
     (let* ((before (selection-first-current-snapshot))
            (candidate (apply transform before arguments)))
       (selection-first-install-snapshot candidate))))
 
 (defun selection-first--apply-transform (transform &rest arguments)
   "Apply pure TRANSFORM with ARGUMENTS to the current set."
-  (let* ((before (selection-first-current-snapshot))
+  (let* ((limit (selection-first--valid-history-limit))
+         (before (selection-first-current-snapshot))
          (after (selection-first--apply-transform-raw transform arguments)))
-    (selection-first--record-selection-transition before after)
+    (selection-first--record-selection-transition before after limit)
     after))
 
 (defun selection-first--map-selections (snapshot function)
@@ -529,15 +536,34 @@ each anchor; otherwise install an empty caret at each target."
   (interactive)
   (selection-first--apply-transform #'selection-batch-transform-reverse))
 
+(defun selection-first--rotate-primary (backward)
+  "Rotate the plural primary, BACKWARD when non-nil; leave singleton state alone."
+  (let ((snapshot (selection-first-current-snapshot)))
+    (if (= 1 (length (selection-batch-snapshot-selections snapshot)))
+        snapshot
+      (selection-first--apply-transform
+       #'selection-batch-transform-rotate-primary backward))))
+
+(defun selection-first-primary-next ()
+  "Make the next ordered selection primary, wrapping at the end."
+  (interactive)
+  (selection-first--rotate-primary nil))
+
+(defun selection-first-primary-previous ()
+  "Make the previous ordered selection primary, wrapping at the beginning."
+  (interactive)
+  (selection-first--rotate-primary t))
+
 (defun selection-first-gather-same-all ()
   "Select every occurrence equal to the current primary selection."
   (interactive)
-  (let* ((before (selection-first-current-snapshot))
+  (let* ((limit (selection-first--valid-history-limit))
+         (before (selection-first-current-snapshot))
          (candidate
           (selection-batch-provider-snapshot
            (selection-batch-provider-current-same-text 'all)))
          (after (selection-first-install-snapshot candidate)))
-    (selection-first--record-selection-transition before after)
+    (selection-first--record-selection-transition before after limit)
     after))
 
 (defun selection-first-gather-same-next ()
@@ -564,7 +590,7 @@ each anchor; otherwise install an empty caret at each target."
   (selection-first--assert-current-snapshot-context target t)
   (selection-first--materialize-session)
   (selection-first--reconcile-installed-snapshot
-   (selection-batch-apply-transform
+   (selection-batch-apply-transform-unrecorded
     (lambda (current saved)
       (selection-batch-snapshot-with-selections
        current
@@ -727,7 +753,8 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
   (interactive)
   (unless selection-first--selection-history
     (user-error "No selection history"))
-  (let ((target (car selection-first--selection-history)))
+  (let ((limit (selection-first--valid-history-limit))
+        (target (car selection-first--selection-history)))
     (selection-first--assert-current-snapshot-context target t)
     (let* ((before (selection-first-current-snapshot))
            (after (selection-first--restore-history-snapshot target)))
@@ -735,7 +762,7 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
             (cdr selection-first--selection-history)
             selection-first--selection-redo
             (selection-first--bounded-cons
-             before selection-first--selection-redo))
+             before selection-first--selection-redo limit))
       after)))
 
 (defun selection-first-selection-redo ()
@@ -743,7 +770,8 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
   (interactive)
   (unless selection-first--selection-redo
     (user-error "No selection redo"))
-  (let ((target (car selection-first--selection-redo)))
+  (let ((limit (selection-first--valid-history-limit))
+        (target (car selection-first--selection-redo)))
     (selection-first--assert-current-snapshot-context target t)
     (let* ((before (selection-first-current-snapshot))
            (after (selection-first--restore-history-snapshot target)))
@@ -751,7 +779,7 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
             (cdr selection-first--selection-redo)
             selection-first--selection-history
             (selection-first--bounded-cons
-             before selection-first--selection-history))
+             before selection-first--selection-history limit))
       after)))
 
 (defun selection-first--batch-endpoint-transform (snapshot cursor-p)
@@ -1076,6 +1104,8 @@ invoke or replay `self-insert-command'."
     ("b" selection-first-backward-word "Move" "Select to previous word boundary")
     ("w" selection-first-forward-word "Move" "Select to next word boundary")
     (";" selection-first-reverse "Selection" "Reverse anchor and cursor")
+    ("]" selection-first-primary-next "Selection" "Next primary (wrap)")
+    ("[" selection-first-primary-previous "Selection" "Previous primary (wrap)")
     ("c" selection-first-change "Insert" "Delete selections and enter insertion")
     ("SPC n" selection-first-gather-same-next "Gather" "Add next equal occurrence")
     ("SPC p" selection-first-gather-same-previous "Gather" "Add previous equal occurrence")
@@ -1242,16 +1272,32 @@ or invalidate singleton history afterward if they changed source text."
   (with-help-window "*Selection First Help*"
     (selection-first--print-help)))
 
+(defun selection-first--primary-ordinal-and-count ()
+  "Return the ordered one-based primary ordinal and selection count, or nil."
+  (when (selection-first--own-session-p)
+    (condition-case nil
+        (let* ((snapshot (selection-batch-current-snapshot))
+               (selections (selection-batch-snapshot-selections snapshot))
+               (primary-id (selection-batch-snapshot-primary-id snapshot))
+               (index (cl-position primary-id selections
+                                   :key #'selection-batch-snapshot-selection-id
+                                   :test #'equal)))
+          (when index (cons (1+ index) (length selections))))
+      (error nil))))
+
 (defun selection-first--lighter ()
   "Return a mode-line indicator for current frontend state and cardinality."
   (pcase selection-first--state
     ('insert " Sel I")
-    ('batch-insert (format " Sel BI:%d" (selection-batch-count)))
+    ('batch-insert
+     (if-let* ((ordinal-and-count (selection-first--primary-ordinal-and-count)))
+         (format " Sel BI:%d/%d" (car ordinal-and-count) (cdr ordinal-and-count))
+       (format " Sel BI:%d" (selection-batch-count))))
     ('passthrough " Sel Native")
-    ('normal (format " Sel N:%d"
-                     (if (selection-first--own-session-p)
-                         (selection-batch-count)
-                       1)))
+    ('normal
+     (if-let* ((ordinal-and-count (selection-first--primary-ordinal-and-count)))
+         (format " Sel N:%d/%d" (car ordinal-and-count) (cdr ordinal-and-count))
+       " Sel N:1"))
     (_ " Sel")))
 
 (defvar-keymap selection-first-mode-map

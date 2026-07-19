@@ -39,9 +39,7 @@ Evaluate only questions that automated tests cannot settle:
 4. Are TAB, wide glyph, RTL, EOL, EOF, scrolling, and window transitions visually
    trustworthy?
 
-Do not treat missing primary-next/previous commands as a new defect in this
-round; that is the next planned increment.  This round decides whether the
-current cursor and endpoint model is comfortable enough to build on.
+This round also qualifies ordered primary cycling and its native cursor handoff.
 
 ## Checklist
 
@@ -57,6 +55,9 @@ The disposable left buffer starts with three mixed-direction selections.
 5. Press `a`, type `Y`, then Escape.  `Y` should appear at each anchor.
 6. Reset, press `;`, and confirm the endpoints visibly swap.  `i` must follow the
    new visible endpoints.
+7. Reset, note `Sel N:1/3`, then press `]` and `[`. The primary box should cycle
+   forward/backward (wrapping at the ends), the old primary should remain as an
+   extra cursor, and the lighter should change to `Sel N:2/3` then `Sel N:1/3`.
 
 ### B. One-undo typing
 
