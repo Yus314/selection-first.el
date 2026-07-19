@@ -103,6 +103,8 @@ nix flake check path:.
 ```
 
 The benchmark gates are regression guards, not cross-machine latency promises.
+For an isolated subjective check of native cursors, directed endpoints, and
+one-undo typing, see [`docs/human-dogfood.md`](docs/human-dogfood.md).
 
 ## Repository layout
 
