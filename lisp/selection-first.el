@@ -39,6 +39,86 @@
 (defvar-local selection-first--batch-insert-fingerprint nil
   "Expected exclusive ownership state for the next batch-insert intent.")
 
+(cl-defstruct (selection-first--typing-episode
+               (:constructor selection-first--typing-episode-create))
+  "Frontend ownership of one user-visible typing undo unit."
+  owner kind handle initial-tick changed finalized undo-limits)
+
+(defvar-local selection-first--typing-episode nil
+  "The live frontend typing episode, or nil.")
+
+(defun selection-first--begin-typing-episode (kind)
+  "Begin a KIND typing episode in the current buffer.
+The prepared change-group handle remains inactive across command iterations."
+  (when selection-first--typing-episode
+    (selection-first--finalize-typing-episode))
+  (let ((limits
+         (mapcar (lambda (symbol)
+                   (list symbol (local-variable-p symbol) (symbol-value symbol)))
+                 '(undo-limit undo-strong-limit undo-outer-limit))))
+    ;; A typing episode is intentionally one potentially large undo command.
+    ;; Suppress command-loop truncation until it is closed; this can retain
+    ;; memory proportional to all text typed during the episode.
+    (setq-local undo-limit most-positive-fixnum)
+    (setq-local undo-strong-limit most-positive-fixnum)
+    (setq-local undo-outer-limit nil)
+    (setq selection-first--typing-episode
+          (selection-first--typing-episode-create
+           :owner (current-buffer) :kind kind
+           :handle (prepare-change-group)
+           :initial-tick (buffer-chars-modified-tick)
+           :undo-limits limits))))
+
+(defun selection-first--restore-typing-undo-limits (episode)
+  "Restore undo limits saved in EPISODE without changing undo records."
+  (dolist (entry (selection-first--typing-episode-undo-limits episode))
+    (pcase-let ((`(,symbol ,local-p ,value) entry))
+      (set (make-local-variable symbol) value)
+      (unless local-p (kill-local-variable symbol)))))
+
+(defun selection-first--note-typing-success ()
+  "Record one successfully committed text intent in the live episode."
+  (when (and selection-first--typing-episode
+             (eq (selection-first--typing-episode-owner
+                  selection-first--typing-episode)
+                 (current-buffer)))
+    (setf (selection-first--typing-episode-changed
+           selection-first--typing-episode) t)))
+
+(defun selection-first--finalize-typing-episode ()
+  "Idempotently finish the current buffer's typing undo episode."
+  (let ((episode selection-first--typing-episode))
+    (when (and episode
+               (not (selection-first--typing-episode-finalized episode)))
+      (unwind-protect
+          (when (and (eq (selection-first--typing-episode-owner episode)
+                         (current-buffer))
+                     (or (selection-first--typing-episode-changed episode)
+                         (/= (selection-first--typing-episode-initial-tick episode)
+                             (buffer-chars-modified-tick))))
+            (undo-amalgamate-change-group
+             (selection-first--typing-episode-handle episode)))
+        (setf (selection-first--typing-episode-finalized episode) t)
+        (selection-first--restore-typing-undo-limits episode)
+        (when (eq selection-first--typing-episode episode)
+          (setq selection-first--typing-episode nil))))))
+
+(defun selection-first--fail-closed-typing-exit (state &optional collapse)
+  "Finalize typing, optionally COLLAPSE the owned backend, and enter STATE.
+Teardown continues after an `error' or `quit' and then re-signals the first
+condition."
+  (let (first-error)
+    (cl-labels ((attempt (function)
+                  (condition-case err (funcall function)
+                    ((error quit) (unless first-error (setq first-error err))))))
+      (attempt #'selection-first--finalize-typing-episode)
+      (when collapse
+        (attempt (lambda ()
+                   (when (selection-first--own-session-p)
+                     (selection-batch-collapse)))))
+      (attempt (lambda () (selection-first--set-state state))))
+    (when first-error (signal (car first-error) (cdr first-error)))))
+
 (defvar-local selection-first--vertical-run nil
   "Continuation record for a vertical command run.
 The plist contains `:goals' and the successful result `:fingerprint'.")
@@ -76,14 +156,19 @@ The plist contains `:goals' and the successful result `:fingerprint'.")
        (not (derived-mode-p 'special-mode))))
 
 (defun selection-first--set-state (state)
-  "Set the current frontend STATE and refresh keymap activation."
-  (unless (eq state 'batch-insert)
-    (setq selection-first--batch-insert-fingerprint nil))
-  (setq selection-first--state state
-        selection-first--normal-active
-        (and selection-first-mode (eq state 'normal))
-        selection-first--batch-insert-active
-        (and selection-first-mode (eq state 'batch-insert))))
+  "Set frontend STATE while enforcing typing-episode ownership.
+A live typing episode may coexist only with `insert' or `batch-insert'."
+  (unwind-protect
+      (when (and selection-first--typing-episode
+                 (not (memq state '(insert batch-insert))))
+        (selection-first--finalize-typing-episode))
+    (unless (eq state 'batch-insert)
+      (setq selection-first--batch-insert-fingerprint nil))
+    (setq selection-first--state state
+          selection-first--normal-active
+          (and selection-first-mode (eq state 'normal))
+          selection-first--batch-insert-active
+          (and selection-first-mode (eq state 'batch-insert)))))
 
 (defun selection-first--own-session-p ()
   "Return non-nil when the live session belongs to the current buffer."
@@ -499,6 +584,52 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
   (interactive)
   (selection-first--call-batch-command #'selection-batch-delete t t))
 
+(defun selection-first-change ()
+  "Delete the current selections and enter singleton or plural insertion."
+  (interactive)
+  (let ((created (not (selection-first--own-session-p)))
+        committed)
+    (selection-first--materialize-session)
+    (selection-first--begin-typing-episode 'change)
+    (condition-case err
+        (progn
+          (selection-batch-change-to-carets)
+          ;; Past this edge, backend text and recipe state committed even if a
+          ;; subsequent frontend transition fails.
+          (setq committed t)
+          (selection-first--note-typing-success)
+          (selection-first--clear-selection-history)
+          (if (= 1 (selection-batch-count))
+              (let* ((snapshot (selection-batch-current-snapshot))
+                     (selection (aref
+                                 (selection-batch-snapshot-selections snapshot)
+                                 0))
+                     (position
+                      (selection-batch-selection-beginning selection)))
+                (selection-batch-collapse)
+                (goto-char position)
+                (deactivate-mark)
+                (selection-first--set-state 'insert))
+            (selection-first--set-state 'batch-insert)
+            (setq selection-first--batch-insert-fingerprint
+                  (selection-first--batch-fingerprint))))
+      ((error quit)
+       (if committed
+           (condition-case nil
+               (selection-first--fail-closed-typing-exit 'normal t)
+             ((error quit) nil))
+         ;; The backend compensated before the commit edge.  Restore episode
+         ;; bookkeeping without touching undo records.
+         (when selection-first--typing-episode
+           (let ((episode selection-first--typing-episode))
+             (setf (selection-first--typing-episode-finalized episode) t)
+             (selection-first--restore-typing-undo-limits episode)
+             (setq selection-first--typing-episode nil)))
+         (when (and created (selection-first--own-session-p))
+           (selection-batch-collapse))
+         (selection-first--set-state 'normal))
+       (signal (car err) (cdr err))))))
+
 (defun selection-first--read-string (prompt)
   "Read a string with PROMPT using the current SelectionSet owner safely."
   (selection-first--collapse-foreign-session)
@@ -541,7 +672,7 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
   "Return non-nil when the current semantic recipe can change buffer text."
   (and (selection-batch-recipe-p selection-batch-last-recipe)
        (memq (selection-batch-recipe-operator selection-batch-last-recipe)
-             '(delete replace uppercase lowercase capitalize
+             '(delete change replace uppercase lowercase capitalize
                insert-before insert-after paste))))
 
 (defun selection-first-repeat ()
@@ -565,6 +696,7 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
 (defun selection-first-undo ()
   "Undo one whole-buffer text unit and return to a singleton set."
   (interactive)
+  (selection-first--finalize-typing-episode)
   (selection-first--collapse-foreign-session)
   (if (selection-first--own-session-p)
       (selection-batch-undo)
@@ -633,13 +765,17 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
                        (selection-batch-selection-beginning selection)))
           (deactivate-mark)
           (selection-first--clear-selection-history)
-          (selection-first--set-state 'insert))
+          (selection-first--set-state 'insert)
+          (selection-first--begin-typing-episode
+           (if after-p 'append 'insert)))
       (selection-first--apply-transform
        #'selection-first--batch-caret-transform after-p)
       (selection-first--clear-selection-history)
       (selection-first--set-state 'batch-insert)
       (setq selection-first--batch-insert-fingerprint
-            (selection-first--batch-fingerprint)))))
+            (selection-first--batch-fingerprint))
+      (selection-first--begin-typing-episode
+       (if after-p 'append 'insert)))))
 
 (defun selection-first-insert ()
   "Enter native singleton or plural transactional insertion at beginnings."
@@ -669,9 +805,12 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
   "Return the current batch-insert snapshot or reject invalid frontend state."
   (unless (and (eq selection-first--state 'batch-insert)
                (selection-first--own-session-p))
+    (selection-first--finalize-typing-episode)
+    (selection-first--set-state 'normal)
     (user-error "No plural batch-insert session is active"))
   (unless (equal selection-first--batch-insert-fingerprint
                  (selection-first--batch-fingerprint))
+    (selection-first--fail-closed-typing-exit 'normal t)
     (user-error "Batch-insert ownership changed outside an intent"))
   (selection-batch-current-snapshot))
 
@@ -679,6 +818,7 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
   "Record ownership after a successful intent returning SNAPSHOT."
   (setq selection-first--batch-insert-fingerprint
         (selection-first--batch-fingerprint))
+  (selection-first--note-typing-success)
   snapshot)
 
 (defun selection-first-batch-insert-string (string)
@@ -699,6 +839,7 @@ invoke or replay `self-insert-command'."
            ;; though it restored the owned session and all buffer contents.
            (setq selection-first--batch-insert-fingerprint
                  (selection-first--batch-fingerprint))
+         (selection-first--finalize-typing-episode)
          (selection-first--set-state 'normal))
        (signal (car err) (cdr err))))))
 
@@ -756,6 +897,7 @@ invoke or replay `self-insert-command'."
          (selection-first--require-batch-insert) nil)))
     ((error quit)
      (unless (selection-first--own-session-p)
+       (selection-first--finalize-typing-episode)
        (selection-first--set-state 'normal))
      (signal (car err) (cdr err)))))
 
@@ -769,6 +911,7 @@ invoke or replay `self-insert-command'."
          (selection-first--require-batch-insert) t)))
     ((error quit)
      (unless (selection-first--own-session-p)
+       (selection-first--finalize-typing-episode)
        (selection-first--set-state 'normal))
      (signal (car err) (cdr err)))))
 
@@ -776,14 +919,26 @@ invoke or replay `self-insert-command'."
   "Leave batch insertion while retaining its plural empty-caret session."
   (interactive)
   (when (eq selection-first--state 'batch-insert)
-    (selection-first--set-state 'normal)))
+    (condition-case err
+        (progn
+          (selection-first--finalize-typing-episode)
+          (selection-first--set-state 'normal))
+      ((error quit)
+       (selection-first--fail-closed-typing-exit 'normal t)
+       (signal (car err) (cdr err))))))
 
 (defun selection-first-exit-insert ()
   "Leave native insert state and import point as a singleton caret."
   (interactive)
   (when (eq selection-first--state 'insert)
     (deactivate-mark)
-    (selection-first--set-state 'normal)))
+    (condition-case err
+        (progn
+          (selection-first--finalize-typing-episode)
+          (selection-first--set-state 'normal))
+      ((error quit)
+       (selection-first--fail-closed-typing-exit 'normal t)
+       (signal (car err) (cdr err))))))
 
 (defun selection-first-collapse ()
   "Collapse a plural set to its primary native region."
@@ -795,10 +950,9 @@ invoke or replay `self-insert-command'."
   (selection-first--set-state 'normal))
 
 (defun selection-first--prepare-native-handoff ()
-  "Collapse frontend-owned plural state before native command ownership."
+  "Finalize frontend typing and collapse state before native ownership."
   (selection-first--collapse-foreign-session)
-  (when (selection-first--own-session-p)
-    (selection-batch-collapse))
+  (selection-first--fail-closed-typing-exit 'normal t)
   (selection-first--clear-selection-history))
 
 (defun selection-first--restore-source-normal-state (source)
@@ -865,6 +1019,7 @@ invoke or replay `self-insert-command'."
     ("b" selection-first-backward-word "Move" "Select to previous word boundary")
     ("w" selection-first-forward-word "Move" "Select to next word boundary")
     (";" selection-first-reverse "Selection" "Reverse anchor and cursor")
+    ("c" selection-first-change "Insert" "Delete selections and enter insertion")
     ("SPC n" selection-first-gather-same-next "Gather" "Add next equal occurrence")
     ("SPC p" selection-first-gather-same-previous "Gather" "Add previous equal occurrence")
     ("SPC a" selection-first-gather-same-all "Gather" "Gather all equal selections")
@@ -1044,7 +1199,8 @@ or invalidate singleton history afterward if they changed source text."
 
 (defvar-keymap selection-first-mode-map
   :doc "Keys active outside selection-first normal state."
-  "<escape>" #'selection-first-exit-insert)
+  "<escape>" #'selection-first-exit-insert
+  "C-g" #'selection-first-exit-insert)
 
 (unless (memq 'selection-first--emulation-alist emulation-mode-map-alists)
   (add-to-list 'emulation-mode-map-alists 'selection-first--emulation-alist))
@@ -1057,6 +1213,10 @@ or invalidate singleton history afterward if they changed source text."
   (advice-add 'command-execute :around
               #'selection-first--around-command-execute))
 
+(defun selection-first--buffer-lifecycle-exit ()
+  "Fail closed when the current buffer is killed or changes major mode."
+  (selection-first--fail-closed-typing-exit nil t))
+
 (define-minor-mode selection-first-mode
   "Toggle the Meow-independent selection-first frontend."
   :init-value nil
@@ -1064,15 +1224,20 @@ or invalidate singleton history afterward if they changed source text."
   :keymap selection-first-mode-map
   (setq selection-first--vertical-run nil)
   (selection-first--clear-selection-history)
-  (if selection-first-mode
+    (if selection-first-mode
       (progn
         (when (or buffer-read-only (derived-mode-p 'special-mode))
           (setq selection-first-mode nil)
           (user-error "Selection-first mode is unavailable in this buffer"))
+        (add-hook 'kill-buffer-hook #'selection-first--buffer-lifecycle-exit nil t)
+        (add-hook 'change-major-mode-hook
+                  #'selection-first--buffer-lifecycle-exit nil t)
         (selection-first--set-state 'normal))
-    (when (selection-first--own-session-p)
-      (selection-batch-collapse))
-    (selection-first--set-state nil)))
+    (unwind-protect
+        (selection-first--fail-closed-typing-exit nil t)
+      (remove-hook 'kill-buffer-hook #'selection-first--buffer-lifecycle-exit t)
+      (remove-hook 'change-major-mode-hook
+                   #'selection-first--buffer-lifecycle-exit t))))
 
 (defun selection-first--turn-on ()
   "Enable `selection-first-mode' in an eligible buffer."
@@ -1082,6 +1247,51 @@ or invalidate singleton history afterward if they changed source text."
 (define-globalized-minor-mode selection-first-global-mode
   selection-first-mode selection-first--turn-on
   :group 'selection-first)
+
+(defun selection-first-unload-function ()
+  "Fail closed every frontend and remove global state before unloading.
+All buffer and global teardown is attempted.  The first `error' or `quit' is
+re-signalled after cleanup finishes."
+  (let ((buffers (buffer-list))
+        first-error)
+    (cl-labels ((attempt (function)
+                  (condition-case err
+                      (funcall function)
+                    ((error quit)
+                     (unless first-error (setq first-error err))))))
+      (when selection-first-global-mode
+        (attempt (lambda () (selection-first-global-mode -1))))
+      ;; The globalized mode can stop at the first signalling buffer.  Sweep
+      ;; the original buffer set explicitly, including manually enabled modes.
+      (dolist (buffer buffers)
+        (when (buffer-live-p buffer)
+          (with-current-buffer buffer
+            (when (or selection-first-mode
+                      selection-first--typing-episode
+                      selection-first--state
+                      (memq #'selection-first--buffer-lifecycle-exit
+                            kill-buffer-hook)
+                      (memq #'selection-first--buffer-lifecycle-exit
+                            change-major-mode-hook))
+              (attempt (lambda () (selection-first-mode -1)))))))
+      (attempt
+       (lambda ()
+         (remove-hook 'after-change-major-mode-hook
+                      #'selection-first-global-mode-enable-in-buffer)))
+      (attempt
+       (lambda ()
+         (when (advice-member-p #'selection-first--around-command-execute
+                                #'command-execute)
+           (advice-remove 'command-execute
+                          #'selection-first--around-command-execute))))
+      (attempt
+       (lambda ()
+         (setq emulation-mode-map-alists
+               (delq 'selection-first--emulation-alist
+                     (delq 'selection-first--batch-emulation-alist
+                           emulation-mode-map-alists))))))
+    (when first-error (signal (car first-error) (cdr first-error)))
+    nil))
 
 (provide 'selection-first)
 ;;; selection-first.el ends here

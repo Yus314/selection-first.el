@@ -36,6 +36,7 @@ The implemented DVP-oriented normal grammar is intentionally small:
 | gather | `SPC a` | gather every occurrence equal to primary |
 | refine | `SPC k` / `SPC d` | keep / drop selections matching a regexp |
 | operate | `p` / `r` | atomic delete / fixed replace |
+| insert | `c` | delete selections and enter interactive insertion |
 | insert | `I` / `A` | fixed insertion before / after every selection |
 | repeat | `.` | repeat the last semantic recipe on the current selections |
 | register | `x` / `y` | vector copy / broadcast-or-pairwise paste |
@@ -94,6 +95,13 @@ each selection with a unique empty caret at the corresponding beginning or end,
 then enter `batch-insert`. Same-position carets are rejected rather than merged
 or assigned an arbitrary owner.
 
+`c` is the interactive change operator, distinct from prompt-once fixed `r`.
+It atomically replaces every selected range with a unique empty caret before
+entering native singleton insertion or plural `batch-insert`. Empty selections
+remain insertion carets. Overlap or coincident result carets are rejected before
+mutation. Thus selecting `in` in `input.file`, then typing `c out Escape`, yields
+`output.file`; one `u` restores the original text.
+
 Printable committed input, Return, backward deletion of one character, and
 forward deletion of one character are selection-first intents. Each intent is
 planned once in original snapshot coordinates and applied once inside its own
@@ -137,9 +145,17 @@ invalid live markers.
 This first MVP intentionally has no abbrev, electric-pair, auto-fill, CAPF,
 snippet, or IME preedit integration. Those features require explicit future
 adapters that submit committed literal strings; arbitrary command replay remains
-out of scope. Each input intent is currently a separate undo unit. No
-`atomic-change-group` spans command-loop iterations, and the implementation does
-not modify `buffer-undo-list` to fake session-wide amalgamation.
+out of scope. A continuous `i`, `a`, or `c` typing episode ends at Escape or
+`C-g` and is one user-visible undo unit, including `c`'s initial deletion.
+Each plural input intent still uses its own immutable plan and atomic rollback
+boundary, so a failed intent does not roll back earlier successful intents or
+end a valid episode. The frontend holds an inactive prepared change-group
+bookmark and uses Emacs's supported undo amalgamation API only at finalization;
+no active atomic group spans command-loop iterations and `buffer-undo-list` is
+never spliced. While the episode is live, buffer-local undo size limits are
+temporarily lifted and restored on every exit. This prevents Emacs's command-loop
+garbage collection from truncating the bookmark, at the explicit cost of memory
+proportional to the episode's accumulated undo data.
 
 ## Legacy guarded Meow adapter
 

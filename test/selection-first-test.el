@@ -78,6 +78,11 @@
   (cl-incf selection-first-test--unowned-command-calls)
   (insert "UNOWNED"))
 
+(defun selection-first-test--insert-unrelated ()
+  "Insert text for command-boundary undo tests."
+  (interactive)
+  (insert "later"))
+
 (defun selection-first-test--native-edit-and-switch ()
   "Edit the source buffer and switch to the configured test destination."
   (interactive)
@@ -577,6 +582,67 @@
     (selection-first-exit-insert)
     (should (equal "aZbc" (buffer-string)))))
 
+(ert-deftest selection-first-singleton-collapse-finalizes-command-loop-typing ()
+  (selection-first-test--with-buffer "abc"
+    (setq-local undo-limit 37)
+    (setq-local undo-strong-limit 41)
+    (setq-local undo-outer-limit 43)
+    (selection-first-test--select 1 2)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "i x")))
+    (should (eq selection-first--state 'insert))
+    (should selection-first--typing-episode)
+    (command-execute #'selection-first-collapse)
+    (should (eq selection-first--state 'normal))
+    (should-not selection-first--typing-episode)
+    (should (equal '(37 41 43)
+                   (list undo-limit undo-strong-limit undo-outer-limit)))
+    (undo-boundary)
+    (command-execute #'selection-first-test--insert-unrelated)
+    (undo-boundary)
+    (should (equal "xlaterabc" (buffer-string)))
+    (selection-first-undo)
+    (should (equal "xabc" (buffer-string)))
+    (let ((last-command 'undo))
+      (selection-first-undo))
+    (should (equal "abc" (buffer-string)))))
+
+(ert-deftest selection-first-public-typing-exits-enforce-state-invariant ()
+  (dolist (case '((singleton exit-insert normal nil)
+                  (plural exit-batch-insert normal t)
+                  (singleton collapse normal nil)
+                  (plural collapse normal nil)
+                  (singleton native-once normal nil)
+                  (plural native-once normal nil)
+                  (singleton undo normal nil)
+                  (plural undo normal nil)
+                  (singleton mode-disable nil nil)
+                  (plural mode-disable nil nil)))
+    (pcase-let ((`(,kind ,exit ,expected-state ,retain-session) case))
+      (selection-first-test--with-buffer "abc"
+        (setq-local undo-limit 37)
+        (if (eq kind 'singleton)
+            (progn
+              (selection-first-test--select 1 2)
+              (selection-first-insert)
+              (insert "x"))
+          (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+          (selection-first-insert)
+          (selection-first-batch-insert-string "x"))
+        (should selection-first--typing-episode)
+        (pcase exit
+          ('exit-insert (selection-first-exit-insert))
+          ('exit-batch-insert (selection-first-exit-batch-insert))
+          ('collapse (selection-first-collapse))
+          ('native-once (selection-first-native-once #'ignore))
+          ('undo (selection-first-undo))
+          ('mode-disable (selection-first-mode -1)))
+        (should (eq selection-first--state expected-state))
+        (should-not selection-first--typing-episode)
+        (should (= undo-limit 37))
+        (should (eq (selection-first--own-session-p) retain-session))))))
+
 (ert-deftest selection-first-plural-insert-enters-batch-carets ()
   (selection-first-test--with-buffer "aa aa"
     (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
@@ -917,7 +983,9 @@
     (insert "!")
     (should-error (selection-first-batch-insert-string "x") :type 'user-error)
     (should (equal "abc def!" (buffer-string)))
-    (should (eq selection-first--state 'batch-insert))))
+    (should (eq selection-first--state 'normal))
+    (should-not selection-first--typing-episode)
+    (should-not (selection-batch-active-p))))
 
 (ert-deftest selection-first-batch-fingerprint-rejects-session-transform-and-clears ()
   (selection-first-test--with-buffer "abc def"
@@ -930,9 +998,10 @@
          (selection-batch-snapshot-with-selections
           snapshot (selection-batch-snapshot-selections snapshot) 'b)))
       (should-error (selection-first-batch-insert-string "x") :type 'user-error)
-      (should (equal fingerprint selection-first--batch-insert-fingerprint))
-      (selection-first-exit-batch-insert)
-      (should-not selection-first--batch-insert-fingerprint))))
+      (should-not selection-first--batch-insert-fingerprint)
+      (should-not selection-first--typing-episode)
+      (should-not (selection-batch-active-p))
+      (should (eq selection-first--state 'normal)))))
 
 (ert-deftest selection-first-failed-batch-entry-preserves-history-and-redo ()
   (selection-first-test--with-buffer "abcd"
@@ -999,20 +1068,333 @@
       (selection-first-batch-insert-string "X")
       (should (equal "aXbc dXef" (buffer-string))))))
 
-(ert-deftest selection-first-batch-insert-one-undo-unit-per-intent ()
+(ert-deftest selection-first-batch-insert-typing-episode-one-undo-unit ()
+  (selection-first-test--with-buffer "a b"
+    (goto-char (point-max))
+    (insert "!")
+    (undo-boundary)
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "i x y RET DEL z <escape>")))
+    (selection-first-undo)
+    (should (equal "a b!" (buffer-string)))
+    (should-not (selection-batch-active-p))
+    (should (eq selection-first--state 'normal))
+    (let ((last-command 'undo))
+      (selection-first-undo))
+    (should (equal "a b" (buffer-string)))))
+
+(ert-deftest selection-first-long-typing-episode-survives-undo-truncation ()
+  (selection-first-test--with-buffer "a b"
+    (setq-local undo-limit 80)
+    (setq-local undo-strong-limit 100)
+    (setq-local undo-outer-limit 120)
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro
+       (kbd (concat "i " (mapconcat #'identity
+                                     (make-list 100 "0123456789") " ")
+                    " <escape>"))))
+    (should (equal (list undo-limit undo-strong-limit undo-outer-limit)
+                   '(80 100 120)))
+    (selection-first-undo)
+    (should (equal "a b" (buffer-string)))))
+
+(ert-deftest selection-first-batch-append-typing-episode-one-undo-unit ()
+  (selection-first-test--with-buffer "a b"
+    (selection-first-install-ranges '((a 1 2) (b 3 4)) 'a)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "a x y <escape>")))
+    (should (equal "axy bxy" (buffer-string)))
+    (selection-first-undo)
+    (should (equal "a b" (buffer-string)))))
+
+(ert-deftest selection-first-batch-insert-zero-edit-typing-episode ()
+  (dolist (key '("i" "a"))
+    (selection-first-test--with-buffer "a b"
+      (goto-char (point-max))
+      (insert "!")
+      (undo-boundary)
+      (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (execute-kbd-macro (kbd (concat key " <escape>"))))
+      (selection-first-undo)
+      (should (equal "a b" (buffer-string))))))
+
+(ert-deftest selection-first-batch-insert-c-g-finalizes-typing-episode ()
+  (selection-first-test--with-buffer "a b"
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "i x C-g")))
+    (should (eq selection-first--state 'normal))
+    (selection-first-undo)
+    (should (equal "a b" (buffer-string)))))
+
+(ert-deftest selection-first-batch-insert-failed-intent-stays-in-episode ()
+  (selection-first-test--with-buffer "a b"
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (selection-first-insert)
+    (selection-first-batch-insert-string "x")
+    (let ((calls 0)
+          (selection-batch--plan-primitive-edit-function
+           (lambda (edit)
+             (cl-incf calls)
+             (if (= calls 2)
+                 (error "injected intent failure")
+               (selection-batch--plan-primitive-edit edit)))))
+      (should-error (selection-first-batch-insert-string "BAD") :type 'error))
+    (selection-first-batch-insert-string "z")
+    (selection-first-exit-batch-insert)
+    (should (equal "xza xzb" (buffer-string)))
+    (selection-first-undo)
+    (should (equal "a b" (buffer-string)))))
+
+(ert-deftest selection-first-change-grammar-and-help ()
+  (should (eq (lookup-key selection-first-normal-map (kbd "c"))
+              #'selection-first-change))
+  (with-temp-buffer
+    (let ((standard-output (current-buffer)))
+      (selection-first--print-help)
+      (should (string-match-p "Delete selections and enter insertion"
+                              (buffer-string))))))
+
+(ert-deftest selection-first-change-singleton-command-loop-and-undo ()
+  (selection-first-test--with-buffer "input.file"
+    (selection-first-test--select 1 3)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "c o u t <escape>")))
+    (should (equal "output.file" (buffer-string)))
+    (should (eq selection-first--state 'normal))
+    (selection-first-undo)
+    (should (equal "input.file" (buffer-string)))
+    (should-not (selection-batch-active-p))))
+
+(ert-deftest selection-first-change-plural-command-loop-and-undo ()
+  (selection-first-test--with-buffer "in.in"
+    (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "c o u t <escape>")))
+    (should (equal "out.out" (buffer-string)))
+    (should (eq selection-first--state 'normal))
+    (selection-first-undo)
+    (should (equal "in.in" (buffer-string)))))
+
+(ert-deftest selection-first-change-empty-selections-enter-insertion ()
+  (selection-first-test--with-buffer "ab"
+    (selection-first-test--select 2 2)
+    (selection-first-change)
+    (should (eq selection-first--state 'insert))
+    (selection-first-exit-insert))
+  (selection-first-test--with-buffer "ab"
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (selection-first-change)
+    (should (eq selection-first--state 'batch-insert))
+    (should (= 2 (selection-batch-count)))
+    (selection-first-exit-batch-insert)))
+
+(ert-deftest selection-first-change-plan-failure-leaves-frontend-unchanged ()
+  (selection-first-test--with-buffer "abcd"
+    (selection-first-install-ranges '((a 1 2) (b 2 3)) 'a)
+    (let ((before (selection-first-current-snapshot))
+          (undo-before buffer-undo-list))
+      (should-error (selection-first-change) :type 'user-error)
+      (should (equal "abcd" (buffer-string)))
+      (should (equal before (selection-first-current-snapshot)))
+      (should (eq undo-before buffer-undo-list))
+      (should-not selection-first--typing-episode)
+      (should (eq selection-first--state 'normal)))))
+
+(ert-deftest selection-first-undo-finalizes-live-typing-episode ()
   (selection-first-test--with-buffer "a b"
     (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
     (selection-first-insert)
     (selection-first-batch-insert-string "x")
     (selection-first-batch-insert-string "y")
-    (selection-first-exit-batch-insert)
     (selection-first-undo)
-    (should (equal "xa xb" (buffer-string)))
-    (let ((last-command 'undo))
-      (selection-first-undo))
     (should (equal "a b" (buffer-string)))
+    (should-not selection-first--typing-episode)
     (should-not (selection-batch-active-p))
     (should (eq selection-first--state 'normal))))
+
+(ert-deftest selection-first-singleton-insert-and-append-typing-episodes ()
+  (dolist (fixture '(("i" 1 "xy\nZabc") ("a" 2 "axy\nZbc")))
+    (selection-first-test--with-buffer "abc"
+      (selection-first-test--select 1 2)
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (execute-kbd-macro
+         (kbd (format "%s x y RET Z <escape>" (car fixture)))))
+      (should (equal (nth 2 fixture) (buffer-string)))
+      (selection-first-undo)
+      (should (equal "abc" (buffer-string)))
+      (should-not selection-first--typing-episode))))
+
+(ert-deftest selection-first-mode-disable-finalizes-typing-episode ()
+  (selection-first-test--with-buffer "a b"
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (selection-first-insert)
+    (selection-first-batch-insert-string "x")
+    (selection-first-mode -1)
+    (should-not selection-first--typing-episode)
+    (should-not (selection-batch-active-p))
+    (selection-first-mode 1)
+    (selection-first-undo)
+    (should (equal "a b" (buffer-string)))))
+
+(ert-deftest selection-first-major-mode-change-finalizes-typing-episode ()
+  (selection-first-test--with-buffer "a b"
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (selection-first-insert)
+    (selection-first-batch-insert-string "x")
+    (undo-boundary)
+    (selection-first-batch-insert-string "y")
+    (undo-boundary)
+    (fundamental-mode)
+    (should-not selection-first--typing-episode)
+    (should-not (selection-batch-active-p))
+    (selection-first-undo)
+    (should (equal "a b" (buffer-string)))))
+
+(ert-deftest selection-first-finalization-error-and-quit-clean-up ()
+  (dolist (condition '((error "injected amalgamation error") (quit)))
+    (selection-first-test--with-buffer "a b"
+      (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+      (selection-first-insert)
+      (selection-first-batch-insert-string "x")
+      (cl-letf (((symbol-function 'undo-amalgamate-change-group)
+                 (lambda (_) (signal (car condition) (cdr condition)))))
+        (let ((caught (condition-case err
+                          (progn (selection-first-exit-batch-insert) nil)
+                        (error err)
+                        (quit err))))
+          (should (eq (car caught) (car condition)))))
+      (should-not selection-first--typing-episode)
+      (should-not (selection-batch-active-p))
+      (should (eq selection-first--state 'normal)))))
+
+(ert-deftest selection-first-mode-disable-amalgamation-error-cleans-up ()
+  (selection-first-test--with-buffer "a b"
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (selection-first-insert)
+    (selection-first-batch-insert-string "x")
+    (cl-letf (((symbol-function 'undo-amalgamate-change-group)
+               (lambda (_) (error "injected disable finalization"))))
+      (should-error (selection-first-mode -1) :type 'error))
+    (should-not selection-first-mode)
+    (should-not selection-first--typing-episode)
+    (should-not (selection-batch-active-p))
+    (should-not selection-first--state)))
+
+(ert-deftest selection-first-typing-finalization-is-idempotent ()
+  (selection-first-test--with-buffer "a b"
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (selection-first-insert)
+    (selection-first-batch-insert-string "x")
+    (selection-first--finalize-typing-episode)
+    (selection-first--finalize-typing-episode)
+    (selection-first--set-state 'normal)
+    (selection-first-undo)
+    (should (equal "a b" (buffer-string)))))
+
+(ert-deftest selection-first-fingerprint-drift-terminates-and-remains-undoable ()
+  (selection-first-test--with-buffer "a b"
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (selection-first-insert)
+    (selection-first-batch-insert-string "x")
+    (narrow-to-region 1 (1- (point-max)))
+    (should-error (selection-first-batch-insert-string "y") :type 'user-error)
+    (widen)
+    (should-not selection-first--typing-episode)
+    (should-not (selection-batch-active-p))
+    (should (eq selection-first--state 'normal))
+    (selection-first-undo)
+    (should (equal "a b" (buffer-string)))))
+
+(ert-deftest selection-first-change-postcommit-transition-error-is-undoable ()
+  (selection-first-test--with-buffer "old rest"
+    (selection-first-test--select 1 4)
+    (let ((original-state (symbol-function 'selection-first--set-state))
+          (original-amalgamate
+           (symbol-function 'undo-amalgamate-change-group))
+          (amalgamations 0))
+      (cl-letf (((symbol-function 'selection-first--set-state)
+                 (lambda (state)
+                   (if (eq state 'insert)
+                       (error "injected frontend transition")
+                     (funcall original-state state))))
+                ((symbol-function 'undo-amalgamate-change-group)
+                 (lambda (handle)
+                   (cl-incf amalgamations)
+                   (funcall original-amalgamate handle))))
+        (should-error (selection-first-change) :type 'error))
+      (should (= amalgamations 1)))
+    (should-not selection-first--typing-episode)
+    (should-not (selection-batch-active-p))
+    (should (eq selection-first--state 'normal))
+    (selection-first-undo)
+    (should (equal "old rest" (buffer-string)))))
+
+(ert-deftest selection-first-change-repeat-clears-selection-history ()
+  (selection-first-test--with-buffer "aa bb"
+    (selection-first-test--select 1 3)
+    (selection-first-forward-char)
+    (selection-first-change)
+    (selection-first-exit-insert)
+    (selection-first-test--select 2 4)
+    (setq selection-first--selection-history
+          (list (selection-first-current-snapshot)))
+    (selection-first-repeat)
+    (should-not selection-first--selection-history)))
+
+(ert-deftest selection-first-foreign-takeover-clears-typing-episode ()
+  (let ((owner (generate-new-buffer " *selection-first-episode-owner*"))
+        (foreign (generate-new-buffer " *selection-first-episode-foreign*")))
+    (unwind-protect
+        (progn
+          (with-current-buffer owner
+            (buffer-enable-undo)
+            (insert "a b")
+            (selection-first-mode 1)
+            (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+            (selection-first-insert)
+            (selection-first-batch-insert-string "x"))
+          (with-current-buffer foreign
+            (insert "zz")
+            (selection-first-mode 1)
+            (selection-first-install-ranges '((a 1 1) (b 2 2)) 'a))
+          (with-current-buffer owner
+            (should-error (selection-first-batch-insert-string "y")
+                          :type 'user-error)
+            (should-not selection-first--typing-episode)
+            (should (eq selection-first--state 'normal))))
+      (when (buffer-live-p owner) (kill-buffer owner))
+      (when (buffer-live-p foreign) (kill-buffer foreign))
+      (when selection-batch--session
+        (selection-batch--cleanup selection-batch--session nil t)))))
+
+(ert-deftest selection-first-typing-episode-tolerates-disabled-undo ()
+  (with-temp-buffer
+    (insert "a b")
+    (buffer-disable-undo)
+    (selection-first-mode 1)
+    (unwind-protect
+        (progn
+          (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+          (selection-first-insert)
+          (selection-first-batch-insert-string "x")
+          (selection-first-exit-batch-insert)
+          (should (equal "xa xb" (buffer-string)))
+          (should-not selection-first--typing-episode))
+      (selection-first-mode -1)
+      (when selection-batch--session
+        (selection-batch--cleanup selection-batch--session nil t)))))
 
 (ert-deftest selection-first-batch-self-insert-rejects-rebound-control-event ()
   (selection-first-test--with-buffer "a b"
@@ -1053,6 +1435,54 @@
       (should (eq selection-first--state 'normal))
       (should (equal (list (list 0 (point-max) (point-max)))
                      (selection-first-test--triples))))))
+
+(ert-deftest selection-first-singleton-native-once-finalizes-typing-episode ()
+  (selection-first-test--with-buffer "abc"
+    (setq-local undo-limit 37)
+    (setq-local undo-strong-limit 41)
+    (setq-local undo-outer-limit 43)
+    (setq buffer-undo-list nil)
+    (selection-first-test--select 1 2)
+    (selection-first-insert)
+    (insert "x")
+    (undo-boundary)
+    ;; Exercise command dispatch with the same interactive reader used by M-x.
+    (cl-letf (((symbol-function 'read-command)
+               (lambda (&rest _) #'ignore)))
+      (command-execute #'selection-first-native-once))
+    (should (eq selection-first--state 'normal))
+    (should-not selection-first--typing-episode)
+    (should (equal '(37 41 43)
+                   (list undo-limit undo-strong-limit undo-outer-limit)))
+    (undo-boundary)
+    (command-execute #'selection-first-test--insert-unrelated)
+    (undo-boundary)
+    (should (equal "xlaterabc" (buffer-string)))
+    (selection-first-undo)
+    (should (equal "xabc" (buffer-string)))
+    (let ((last-command 'undo))
+      (selection-first-undo))
+    (should (equal "abc" (buffer-string)))))
+
+(ert-deftest selection-first-singleton-native-key-once-finalizes-on-quit ()
+  (dolist (entry '(selection-first-insert
+                   selection-first-append
+                   selection-first-change))
+    (selection-first-test--with-buffer "abc"
+      (setq-local undo-limit 37)
+      (selection-first-test--select 1 2)
+      (funcall entry)
+      (insert "x")
+      (let ((caught
+             (cl-letf (((symbol-function 'read-key-sequence)
+                        (lambda (&rest _) (signal 'quit nil))))
+               (condition-case err
+                   (progn (selection-first-native-key-once) nil)
+                 (quit err)))))
+        (should (eq (car caught) 'quit)))
+      (should (eq selection-first--state 'normal))
+      (should-not selection-first--typing-episode)
+      (should (= undo-limit 37)))))
 
 (ert-deftest selection-first-mode-has-stable-dvp-grammar-without-meow ()
   (should (eq (lookup-key selection-first-normal-map (kbd "d"))
@@ -1335,6 +1765,159 @@
   (should-not (memq 'delete-backward-char selection-first--normal-commands))
   (should (advice-member-p #'selection-first--around-command-execute
                            #'command-execute)))
+
+(ert-deftest selection-first-command-execute-advice-unload-reload-safe ()
+  (unwind-protect
+      (progn
+        (unload-feature 'selection-first t)
+        (should-not (advice-member-p #'selection-first--around-command-execute
+                                     #'command-execute))
+        (load "selection-first" nil nil)
+        (should (advice-member-p #'selection-first--around-command-execute
+                                 #'command-execute)))
+    (unless (featurep 'selection-first)
+      (load "selection-first" nil nil))))
+
+(ert-deftest selection-first-emulation-registrations-unload-reload-safe ()
+  (let ((normal 'selection-first--emulation-alist)
+        (batch 'selection-first--batch-emulation-alist))
+    (unwind-protect
+        (progn
+          (should (= 1 (cl-count normal emulation-mode-map-alists)))
+          (should (= 1 (cl-count batch emulation-mode-map-alists)))
+          (unload-feature 'selection-first t)
+          (should-not (memq normal emulation-mode-map-alists))
+          (should-not (memq batch emulation-mode-map-alists))
+          (load "selection-first" nil nil)
+          (should (= 1 (cl-count normal emulation-mode-map-alists)))
+          (should (= 1 (cl-count batch emulation-mode-map-alists)))
+          (with-temp-buffer
+            (selection-first-mode 1)
+            (unwind-protect
+                (progn
+                  (should (memq selection-first-normal-map
+                                (current-active-maps)))
+                  (selection-first--set-state 'batch-insert)
+                  (should (memq selection-first-batch-insert-map
+                                (current-active-maps))))
+              (selection-first-mode -1))))
+      (unless (featurep 'selection-first)
+        (load "selection-first" nil nil)))))
+
+(ert-deftest selection-first-unload-finalizes-live-plural-typing-and-reloads ()
+  (let ((episode-buffer
+         (generate-new-buffer " *selection-first-unload-episode*"))
+        (manual-buffer
+         (generate-new-buffer " *selection-first-unload-manual*"))
+        (before "a b")
+        (advice-function #'selection-first--around-command-execute))
+    (unwind-protect
+        (progn
+          (selection-first-global-mode 1)
+          (with-current-buffer manual-buffer
+            (fundamental-mode)
+            (selection-first-mode 1))
+          (with-current-buffer episode-buffer
+            (fundamental-mode)
+            (buffer-enable-undo)
+            (insert before)
+            (setq buffer-undo-list nil)
+            (setq-local undo-limit 37)
+            (setq-local undo-strong-limit 41)
+            (setq-local undo-outer-limit 4096)
+            (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+            (selection-first-insert)
+            (selection-first-batch-insert-string "x")
+            (selection-first-batch-insert-string "y")
+            (should selection-first--typing-episode)
+            (should (selection-batch-active-p))
+            (should (eq (selection-batch-owner-buffer) episode-buffer))
+            (unload-feature 'selection-first t)
+            (should-not (featurep 'selection-first))
+            (should-not (advice-member-p advice-function #'command-execute))
+            (should-not (bound-and-true-p selection-first-global-mode))
+            (should-not (memq 'selection-first-global-mode-enable-in-buffer
+                              after-change-major-mode-hook))
+            (should-not selection-batch--session)
+            (should-not (bound-and-true-p selection-first-mode))
+            (should-not (bound-and-true-p selection-first--typing-episode))
+            (should-not (bound-and-true-p selection-first--state))
+            (should-not (memq 'selection-first--buffer-lifecycle-exit
+                              kill-buffer-hook))
+            (should-not (memq 'selection-first--buffer-lifecycle-exit
+                              change-major-mode-hook))
+            (should-not (memq 'selection-batch--lifecycle-exit
+                              kill-buffer-hook))
+            (should-not (memq 'selection-batch--lifecycle-exit
+                              before-revert-hook))
+            (should (equal (list undo-limit undo-strong-limit undo-outer-limit)
+                           '(37 41 4096)))
+            (dolist (variable
+                     '(undo-limit undo-strong-limit undo-outer-limit))
+              (should (local-variable-p variable))))
+          (with-current-buffer manual-buffer
+            (should-not (bound-and-true-p selection-first-mode))
+            (should-not (bound-and-true-p selection-first--state))
+            (should-not (memq 'selection-first--buffer-lifecycle-exit
+                              kill-buffer-hook)))
+          (load "selection-first" nil nil)
+          (with-current-buffer episode-buffer
+            (undo-only 1)
+            (should (equal (buffer-string) before))
+            (selection-first-mode 1)
+            (should selection-first-mode)
+            (selection-first-mode -1)))
+      (unless (featurep 'selection-first)
+        (load "selection-first" nil nil))
+      (when (bound-and-true-p selection-first-global-mode)
+        (selection-first-global-mode -1))
+      (dolist (buffer (list episode-buffer manual-buffer))
+        (when (buffer-live-p buffer)
+          (with-current-buffer buffer
+            (when (bound-and-true-p selection-first-mode)
+              (selection-first-mode -1)))
+          (kill-buffer buffer))))))
+
+(ert-deftest selection-first-unload-surfaces-first-error-after-all-cleanup ()
+  (let ((first (generate-new-buffer " *selection-first-unload-first*"))
+        (second (generate-new-buffer " *selection-first-unload-second*"))
+        (original-finalize
+         (symbol-function 'selection-first--finalize-typing-episode))
+        (advice-function #'selection-first--around-command-execute)
+        visited)
+    (unwind-protect
+        (progn
+          (dolist (buffer (list first second))
+            (with-current-buffer buffer
+              (fundamental-mode)
+              (selection-first-mode 1)))
+          (cl-letf (((symbol-function 'selection-first--finalize-typing-episode)
+                     (lambda ()
+                       (push (current-buffer) visited)
+                       (funcall original-finalize)
+                       (when (eq (current-buffer) first)
+                         (error "first unload teardown failure")))))
+            (let ((error
+                   (should-error (selection-first-unload-function)
+                                 :type 'error)))
+              (should (equal (error-message-string error)
+                             "first unload teardown failure"))))
+          (should (memq first visited))
+          (should (memq second visited))
+          (dolist (buffer (list first second))
+            (with-current-buffer buffer
+              (should-not selection-first-mode)
+              (should-not selection-first--state)
+              (should-not (memq #'selection-first--buffer-lifecycle-exit
+                                kill-buffer-hook))))
+          (should-not (advice-member-p advice-function #'command-execute)))
+      ;; Reloading while the feature remains provided reinstalls global advice.
+      (load "selection-first" nil nil)
+      (dolist (buffer (list first second))
+        (when (buffer-live-p buffer)
+          (with-current-buffer buffer
+            (when selection-first-mode (selection-first-mode -1)))
+          (kill-buffer buffer))))))
 
 (ert-deftest selection-first-plural-native-command-uses-safe-handoff ()
   (selection-first-test--with-buffer "aa aa"

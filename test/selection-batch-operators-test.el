@@ -76,6 +76,22 @@
     (should (equal "abc" (buffer-string)))
     (should (equal '((a 2 2)) (selection-batch-operators-test--ranges)))))
 
+(ert-deftest selection-batch-change-plan-preserves-cardinality-as-unique-carets ()
+  (selection-batch-operators-test--with-session
+      "ab cd" '((a 1 3) (b 4 6)) 'a
+    (selection-batch-change-to-carets)
+    (should (equal " " (buffer-string)))
+    (should (equal '((a 1 1) (b 2 2))
+                   (selection-batch-operators-test--ranges)))))
+
+(ert-deftest selection-batch-change-plan-rejects-colliding-results ()
+  (selection-batch-operators-test--with-session
+      "abcd" '((a 1 2) (b 2 3)) 'a
+    (let ((before (selection-batch-current-snapshot)))
+      (should-error (selection-batch-change-to-carets) :type 'user-error)
+      (should (equal "abcd" (buffer-string)))
+      (should (equal before (selection-batch-current-snapshot))))))
+
 (ert-deftest selection-batch-delete-absorbs-contained-carets-half-open ()
   ;; The beginning and interior of [2,5) are deleted.  Their empty selections
   ;; are absorbed instead of becoming colliding no-op edits.

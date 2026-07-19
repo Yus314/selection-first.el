@@ -248,6 +248,29 @@ A contained primary caret donates its ID to its component."
   (selection-batch-apply-plan
    (selection-batch--plan-delete (selection-batch-current-snapshot))))
 
+(defun selection-batch--plan-change-to-carets (source)
+  "Plan cardinality-preserving deletion of SOURCE to unique carets."
+  (let* ((selections (selection-batch--operator-selections source))
+         (plan (selection-batch--operator-edit-plan
+                source selections (make-list (length selections) "")
+                'change nil 'caret))
+         (seen (make-hash-table :test #'eql)))
+    (dolist (selection
+             (append (selection-batch-snapshot-selections
+                      (selection-batch-plan-result-policy plan)) nil))
+      (let ((position (selection-batch-selection-beginning selection)))
+        (when (gethash position seen)
+          (user-error "Change would merge carets at %d" position))
+        (puthash position t seen)))
+    plan))
+
+(defun selection-batch-change-to-carets ()
+  "Delete each selection atomically and preserve one unique caret per input."
+  (interactive)
+  (selection-batch-apply-plan
+   (selection-batch--plan-change-to-carets
+    (selection-batch-current-snapshot))))
+
 (defun selection-batch--plan-fixed-replace (source string)
   "Plan replacement of every SOURCE selection with STRING."
   (unless (stringp string) (signal 'wrong-type-argument (list 'stringp string)))
@@ -427,6 +450,7 @@ This is the only kill-ring bridge; selection boundaries are otherwise retained."
   (pcase (selection-batch-recipe-operator recipe)
     ('copy (selection-batch--plan-copy source))
     ('delete (selection-batch--plan-delete source))
+    ('change (selection-batch--plan-change-to-carets source))
     ('replace (selection-batch--plan-fixed-replace
                source (car (selection-batch-recipe-arguments recipe))))
     ('uppercase (selection-batch--plan-case source 'uppercase #'upcase))
@@ -454,6 +478,7 @@ This is the only kill-ring bridge; selection boundaries are otherwise retained."
      (selection-batch--plan-from-recipe source recipe))))
 
 (dolist (command '(selection-batch-copy selection-batch-delete
+                    selection-batch-change-to-carets
                     selection-batch-replace selection-batch-uppercase
                     selection-batch-lowercase selection-batch-capitalize
                     selection-batch-insert-before selection-batch-insert-after

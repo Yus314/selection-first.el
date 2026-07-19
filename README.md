@@ -45,6 +45,7 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `SPC n` / `SPC p` / `SPC a` | gather next / previous / all equal occurrences |
 | `SPC k` / `SPC d` | keep / drop selections matching a regexp |
 | `p` / `r` | atomic delete / fixed replace |
+| `c` | delete selections and enter interactive insertion |
 | `I` / `A` | fixed insertion before / after every selection |
 | `x` / `y` | vector copy / broadcast-or-pairwise paste |
 | `.` | repeat the last semantic recipe |
@@ -65,16 +66,22 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 - Derived overlays are views, never selection state
 - Native command handoff preserves Emacs command identity, disabled-command handling, prefixes, keyboard macros, recursive prompts, and error/quit behavior
 
-Plural `i`/`a` enters `batch-insert` with one empty caret per selection. Printable
+Plural `i`/`a` enters `batch-insert` with one empty caret per selection. `c`
+deletes each current selection to a caret, then enters native insertion for a
+singleton or the same plural `batch-insert` state. For example, selecting `in`
+in `input.file`, pressing `c`, and typing `out` produces `output.file`.
+Printable
 committed characters, multi-character strings supplied through
 `selection-first-batch-insert-string`, Return, backward delete, and forward
 delete each become one immutable, rollback-safe plan. Escape or `C-g` returns to
 normal state without collapsing the plural session. The MVP deliberately does
 not emulate abbrev, electric-pair, auto-fill, CAPF, snippets, or IME preedit.
 All other native commands and prefixes are explicitly rejected while batch
-insertion owns the command loop.
-Each committed intent is its own undo unit; session-wide undo amalgamation is
-not yet implemented.
+insertion owns the command loop. Each continuous `i`, `a`, or `c` episode through
+Escape or `C-g` is one user-visible undo unit. Internally, every committed
+plural intent remains its own validated, independently rollback-safe plan.
+Undo size limits are lifted buffer-locally only for the live episode and restored
+at exit, trading bounded episode-duration memory growth for exact one-step undo.
 
 Plan primitives use a scoped change-hook ledger, not whole-buffer comparison.
 Ordinary hooks still run; unexpected or nested text/property notifications roll
