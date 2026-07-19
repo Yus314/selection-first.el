@@ -51,7 +51,7 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `.` | repeat the last semantic recipe |
 | `SPC u` / `SPC U` | selection-only undo / redo |
 | `u` | one whole-buffer undo unit, then collapse |
-| `i` / `a` | native singleton insert, or transactional plural insertion at every beginning / end |
+| `i` / `a` | native singleton insert, or transactional plural insertion at every directed cursor / anchor endpoint |
 | `q` | collapse to the primary native region |
 | `:` / `M-x` | execute one native key sequence / command |
 | `?` | display the canonical grammar |
@@ -82,6 +82,8 @@ Escape or `C-g` is one user-visible undo unit. Internally, every committed
 plural intent remains its own validated, independently rollback-safe plan.
 Undo size limits are lifted buffer-locally only for the live episode and restored
 at exit, trading bounded episode-duration memory growth for exact one-step undo.
+Reversing selections with `;` swaps their anchor and cursor, and therefore swaps
+the insertion positions targeted by `i` and `a`.
 
 Plan primitives use a scoped change-hook ledger, not whole-buffer comparison.
 Ordinary hooks still run; unexpected or nested text/property notifications roll

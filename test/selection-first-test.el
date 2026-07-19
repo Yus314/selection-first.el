@@ -558,18 +558,33 @@
     (should (equal "aa bb aa" (buffer-string)))
     (should-not (selection-batch-active-p))))
 
+(ert-deftest selection-first-singleton-insert-targets-directed-endpoints ()
+  (dolist (case '((selection-first-insert nil 3)
+                  (selection-first-append nil 1)
+                  (selection-first-insert t 1)
+                  (selection-first-append t 3)))
+    (pcase-let ((`(,command ,reverse-p ,expected) case))
+      (selection-first-test--with-buffer "abc"
+        (selection-first-test--select 1 3)
+        (when reverse-p
+          (selection-first-reverse))
+        (funcall command)
+        (should (eq selection-first--state 'insert))
+        (should-not mark-active)
+        (should (= expected (point)))))))
+
 (ert-deftest selection-first-scalar-insert-hands-off-to-native-command-loop ()
   (selection-first-test--with-buffer "abc"
     (selection-first-test--select 1 2)
     (selection-first-insert)
     (should (eq selection-first--state 'insert))
     (should-not mark-active)
-    (should (= 1 (point)))
+    (should (= 2 (point)))
     (insert "日")
     (selection-first-exit-insert)
     (should (eq selection-first--state 'normal))
-    (should (equal "日abc" (buffer-string)))
-    (should (equal (list (list 0 2 2))
+    (should (equal "a日bc" (buffer-string)))
+    (should (equal (list (list 0 3 3))
                    (selection-first-test--triples)))))
 
 (ert-deftest selection-first-scalar-append-retains-native-command-loop ()
@@ -577,10 +592,10 @@
     (selection-first-test--select 1 2)
     (selection-first-append)
     (should (eq selection-first--state 'insert))
-    (should (= 2 (point)))
+    (should (= 1 (point)))
     (insert "Z")
     (selection-first-exit-insert)
-    (should (equal "aZbc" (buffer-string)))))
+    (should (equal "Zabc" (buffer-string)))))
 
 (ert-deftest selection-first-singleton-collapse-finalizes-command-loop-typing ()
   (selection-first-test--with-buffer "abc"
@@ -601,9 +616,9 @@
     (undo-boundary)
     (command-execute #'selection-first-test--insert-unrelated)
     (undo-boundary)
-    (should (equal "xlaterabc" (buffer-string)))
+    (should (equal "axlaterbc" (buffer-string)))
     (selection-first-undo)
-    (should (equal "xabc" (buffer-string)))
+    (should (equal "axbc" (buffer-string)))
     (let ((last-command 'undo))
       (selection-first-undo))
     (should (equal "abc" (buffer-string)))))
@@ -643,20 +658,34 @@
         (should (= undo-limit 37))
         (should (eq (selection-first--own-session-p) retain-session))))))
 
-(ert-deftest selection-first-plural-insert-enters-batch-carets ()
-  (selection-first-test--with-buffer "aa aa"
-    (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
-    (selection-first-insert)
-    (should (eq selection-first--state 'batch-insert))
-    (should (equal '((a 1 1) (b 4 4)) (selection-first-test--triples)))
-    (should (= 2 (selection-batch-count)))))
+(ert-deftest selection-first-plural-insert-targets-directed-endpoints ()
+  (dolist (case '((selection-first-insert nil ((a 3 3) (b 6 6)))
+                  (selection-first-append nil ((a 1 1) (b 4 4)))
+                  (selection-first-insert t ((a 1 1) (b 4 4)))
+                  (selection-first-append t ((a 3 3) (b 6 6)))))
+    (pcase-let ((`(,command ,reverse-p ,expected) case))
+      (selection-first-test--with-buffer "aa aa"
+        (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
+        (when reverse-p
+          (selection-first-reverse))
+        (funcall command)
+        (should (eq selection-first--state 'batch-insert))
+        (should (equal expected (selection-first-test--triples)))
+        (should (= 2 (selection-batch-count)))))))
 
-(ert-deftest selection-first-plural-append-enters-batch-carets ()
-  (selection-first-test--with-buffer "aa aa"
-    (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
-    (selection-first-append)
-    (should (eq selection-first--state 'batch-insert))
-    (should (equal '((a 3 3) (b 6 6)) (selection-first-test--triples)))))
+(ert-deftest selection-first-plural-insert-targets-each-mixed-direction-endpoint ()
+  (dolist (case '((selection-first-insert ((forward 3 3) (reverse 4 4)))
+                  (selection-first-append ((forward 1 1) (reverse 6 6)))))
+    (pcase-let ((`(,command ,expected) case))
+      (selection-first-test--with-buffer "aa aa"
+        (selection-first-install-ranges
+         '((forward 1 3) (reverse 6 4)) 'reverse)
+        (funcall command)
+        (should (eq selection-first--state 'batch-insert))
+        (should (equal expected (selection-first-test--triples)))
+        (should (eq 'reverse
+                    (selection-batch-snapshot-primary-id
+                     (selection-first-current-snapshot))))))))
 
 (ert-deftest selection-first-batch-insert-literal-multichar-unicode-and-advance ()
   (selection-first-test--with-buffer "ab cd"
@@ -965,15 +994,17 @@
       (selection-first-batch-insert-string "X")
       (should (equal "aXbXcd" (buffer-string))))))
 
-(ert-deftest selection-first-batch-insert-rejects-same-position-carets ()
-  (selection-first-test--with-buffer "abc"
-    (should-error
-     (progn
-       (selection-first-install-ranges '((a 1 2) (b 1 3)) 'a)
-       (selection-first-insert))
-     :type 'user-error)
-    (should (eq selection-first--state 'normal))
-    (should (equal "abc" (buffer-string)))))
+(ert-deftest selection-first-batch-entry-rejects-same-position-endpoints ()
+  (dolist (case '((selection-first-insert ((range 1 3) (caret 3 3)))
+                  (selection-first-append ((caret 1 1) (range 1 3)))))
+    (pcase-let ((`(,command ,ranges) case))
+      (selection-first-test--with-buffer "abc"
+        (selection-first-install-ranges ranges (caar ranges))
+        (let ((before (selection-first-current-snapshot)))
+          (should-error (funcall command) :type 'user-error)
+          (should (eq selection-first--state 'normal))
+          (should (equal before (selection-first-current-snapshot)))
+          (should (equal "abc" (buffer-string))))))))
 
 (ert-deftest selection-first-batch-intent-rejects-external-edit-away-from-carets ()
   (selection-first-test--with-buffer "abc def"
@@ -1108,7 +1139,7 @@
     (save-window-excursion
       (switch-to-buffer (current-buffer))
       (execute-kbd-macro (kbd "a x y <escape>")))
-    (should (equal "axy bxy" (buffer-string)))
+    (should (equal "xya xyb" (buffer-string)))
     (selection-first-undo)
     (should (equal "a b" (buffer-string)))))
 
@@ -1224,7 +1255,7 @@
     (should (eq selection-first--state 'normal))))
 
 (ert-deftest selection-first-singleton-insert-and-append-typing-episodes ()
-  (dolist (fixture '(("i" 1 "xy\nZabc") ("a" 2 "axy\nZbc")))
+  (dolist (fixture '(("i" 2 "axy\nZbc") ("a" 1 "xy\nZabc")))
     (selection-first-test--with-buffer "abc"
       (selection-first-test--select 1 2)
       (save-window-excursion
@@ -1353,6 +1384,91 @@
     (selection-first-repeat)
     (should-not selection-first--selection-history)))
 
+(ert-deftest selection-first-typing-entry-prepare-failure-restores-frontend ()
+  (selection-first-test--with-buffer "a b"
+    (setq-local undo-limit 37)
+    (setq-local undo-strong-limit 41)
+    (setq-local undo-outer-limit 4096)
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (let ((before-limits
+           (list undo-limit undo-strong-limit undo-outer-limit))
+          (before-locality
+           (mapcar #'local-variable-p
+                   '(undo-limit undo-strong-limit undo-outer-limit))))
+      (cl-letf (((symbol-function 'prepare-change-group)
+                 (lambda () (error "injected prepare failure"))))
+        (should-error (selection-first-insert) :type 'error))
+      (should-not selection-first--typing-episode)
+      (should-not selection-first--batch-insert-fingerprint)
+      (should (eq selection-first--state 'normal))
+      (should selection-first--normal-active)
+      (should-not selection-first--batch-insert-active)
+      (should (equal (list undo-limit undo-strong-limit undo-outer-limit)
+                     before-limits))
+      (should (equal
+               (mapcar #'local-variable-p
+                       '(undo-limit undo-strong-limit undo-outer-limit))
+               before-locality)))))
+
+(ert-deftest selection-first-plural-prepare-failure-restores-directed-set ()
+  (selection-first-test--with-buffer "abcdef"
+    (setq-local undo-limit 37)
+    (setq-local undo-strong-limit 41)
+    (setq-local undo-outer-limit 4096)
+    (selection-first-install-ranges
+     '((forward 1 3) (reverse 6 4)) 'reverse)
+    (selection-first-forward-char)
+    (let ((before (selection-first-current-snapshot))
+          (before-history selection-first--selection-history)
+          (before-redo selection-first--selection-redo)
+          (before-limits
+           (list undo-limit undo-strong-limit undo-outer-limit)))
+      (cl-letf (((symbol-function 'prepare-change-group)
+                 (lambda () (error "injected prepare failure"))))
+        (should-error (selection-first-insert) :type 'error))
+      (should (equal before (selection-first-current-snapshot)))
+      (should (eq before-history selection-first--selection-history))
+      (should (eq before-redo selection-first--selection-redo))
+      (should-not selection-first--typing-episode)
+      (should-not selection-first--batch-insert-fingerprint)
+      (should (eq selection-first--state 'normal))
+      (should (equal before-limits
+                     (list undo-limit undo-strong-limit undo-outer-limit))))))
+
+(ert-deftest selection-first-singleton-prepare-failure-restores-directed-set ()
+  (selection-first-test--with-buffer "abcdef"
+    (setq-local undo-limit 37)
+    (setq-local undo-strong-limit 41)
+    (setq-local undo-outer-limit 4096)
+    ;; A reverse-directed singleton exercises point/mark projection as well as
+    ;; the semantic snapshot and selection-only history.
+    (selection-first-test--select 6 3)
+    (let ((seed (selection-first-current-snapshot)))
+      (setq selection-first--selection-history (list seed)
+            selection-first--selection-redo (list seed)))
+    (let ((before (selection-first-current-snapshot))
+          (before-point (point))
+          (before-mark (mark t))
+          (before-mark-active mark-active)
+          (before-history selection-first--selection-history)
+          (before-redo selection-first--selection-redo)
+          (before-limits
+           (list undo-limit undo-strong-limit undo-outer-limit)))
+      (cl-letf (((symbol-function 'prepare-change-group)
+                 (lambda () (error "injected prepare failure"))))
+        (should-error (selection-first-insert) :type 'error))
+      (should (equal before (selection-first-current-snapshot)))
+      (should (= before-point (point)))
+      (should (= before-mark (mark t)))
+      (should (eq before-mark-active mark-active))
+      (should (eq before-history selection-first--selection-history))
+      (should (eq before-redo selection-first--selection-redo))
+      (should-not selection-first--typing-episode)
+      (should-not selection-first--batch-insert-fingerprint)
+      (should (eq selection-first--state 'normal))
+      (should (equal before-limits
+                     (list undo-limit undo-strong-limit undo-outer-limit))))))
+
 (ert-deftest selection-first-foreign-takeover-clears-typing-episode ()
   (let ((owner (generate-new-buffer " *selection-first-episode-owner*"))
         (foreign (generate-new-buffer " *selection-first-episode-foreign*")))
@@ -1360,6 +1476,9 @@
         (progn
           (with-current-buffer owner
             (buffer-enable-undo)
+            (setq-local undo-limit 37)
+            (setq-local undo-strong-limit 41)
+            (setq-local undo-outer-limit 4096)
             (insert "a b")
             (selection-first-mode 1)
             (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
@@ -1370,10 +1489,13 @@
             (selection-first-mode 1)
             (selection-first-install-ranges '((a 1 1) (b 2 2)) 'a))
           (with-current-buffer owner
-            (should-error (selection-first-batch-insert-string "y")
-                          :type 'user-error)
             (should-not selection-first--typing-episode)
-            (should (eq selection-first--state 'normal))))
+            (should-not selection-first--batch-insert-fingerprint)
+            (should (eq selection-first--state 'normal))
+            (should selection-first--normal-active)
+            (should-not selection-first--batch-insert-active)
+            (should (equal (list undo-limit undo-strong-limit undo-outer-limit)
+                           '(37 41 4096)))))
       (when (buffer-live-p owner) (kill-buffer owner))
       (when (buffer-live-p foreign) (kill-buffer foreign))
       (when selection-batch--session
@@ -1457,9 +1579,9 @@
     (undo-boundary)
     (command-execute #'selection-first-test--insert-unrelated)
     (undo-boundary)
-    (should (equal "xlaterabc" (buffer-string)))
+    (should (equal "axlaterbc" (buffer-string)))
     (selection-first-undo)
-    (should (equal "xabc" (buffer-string)))
+    (should (equal "axbc" (buffer-string)))
     (let ((last-command 'undo))
       (selection-first-undo))
     (should (equal "abc" (buffer-string)))))

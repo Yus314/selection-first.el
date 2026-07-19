@@ -56,18 +56,25 @@ The prepared change-group handle remains inactive across command iterations."
          (mapcar (lambda (symbol)
                    (list symbol (local-variable-p symbol) (symbol-value symbol)))
                  '(undo-limit undo-strong-limit undo-outer-limit))))
-    ;; A typing episode is intentionally one potentially large undo command.
-    ;; Suppress command-loop truncation until it is closed; this can retain
-    ;; memory proportional to all text typed during the episode.
-    (setq-local undo-limit most-positive-fixnum)
-    (setq-local undo-strong-limit most-positive-fixnum)
-    (setq-local undo-outer-limit nil)
-    (setq selection-first--typing-episode
-          (selection-first--typing-episode-create
-           :owner (current-buffer) :kind kind
-           :handle (prepare-change-group)
-           :initial-tick (buffer-chars-modified-tick)
-           :undo-limits limits))))
+    (let ((episode
+           (selection-first--typing-episode-create
+            :owner (current-buffer) :kind kind
+            :handle (prepare-change-group)
+            :initial-tick (buffer-chars-modified-tick)
+            :undo-limits limits)))
+      (condition-case err
+          (progn
+            ;; A typing episode is intentionally one potentially large undo
+            ;; command.  Suppress command-loop truncation until it is closed;
+            ;; this can retain memory proportional to all text typed during
+            ;; the episode.
+            (setq-local undo-limit most-positive-fixnum)
+            (setq-local undo-strong-limit most-positive-fixnum)
+            (setq-local undo-outer-limit nil)
+            (setq selection-first--typing-episode episode))
+        ((error quit)
+         (selection-first--restore-typing-undo-limits episode)
+         (signal (car err) (cdr err)))))))
 
 (defun selection-first--restore-typing-undo-limits (episode)
   "Restore undo limits saved in EPISODE without changing undo records."
@@ -75,6 +82,13 @@ The prepared change-group handle remains inactive across command iterations."
     (pcase-let ((`(,symbol ,local-p ,value) entry))
       (set (make-local-variable symbol) value)
       (unless local-p (kill-local-variable symbol)))))
+
+(defun selection-first--discard-typing-episode (episode)
+  "Discard uncommitted EPISODE bookkeeping without changing undo records."
+  (when (and episode (eq selection-first--typing-episode episode))
+    (setf (selection-first--typing-episode-finalized episode) t)
+    (selection-first--restore-typing-undo-limits episode)
+    (setq selection-first--typing-episode nil)))
 
 (defun selection-first--note-typing-success ()
   "Record one successfully committed text intent in the live episode."
@@ -178,6 +192,9 @@ A live typing episode may coexist only with `insert' or `batch-insert'."
   "Collapse a live session owned by another buffer before ownership handoff."
   (when (and (selection-batch-active-p)
              (not (selection-first--own-session-p)))
+    (when-let* ((owner (selection-batch-owner-buffer)))
+      (with-current-buffer owner
+        (selection-first--fail-closed-typing-exit 'normal)))
     (selection-batch-collapse-owner)))
 
 (defun selection-first-current-snapshot ()
@@ -737,15 +754,16 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
              before selection-first--selection-history))
       after)))
 
-(defun selection-first--batch-caret-transform (snapshot after-p)
-  "Return plural SNAPSHOT as unique empty carets, at ends when AFTER-P."
+(defun selection-first--batch-endpoint-transform (snapshot cursor-p)
+  "Return plural SNAPSHOT as unique empty carets at its directed endpoints.
+Use each selection's cursor endpoint when CURSOR-P, otherwise its anchor."
   (let ((seen (make-hash-table :test #'eql)))
     (selection-first--map-selections
      snapshot
      (lambda (selection)
-       (let ((position (if after-p
-                           (selection-batch-selection-end selection)
-                         (selection-batch-selection-beginning selection))))
+       (let ((position (if cursor-p
+                           (selection-batch-snapshot-selection-cursor selection)
+                         (selection-batch-snapshot-selection-anchor selection))))
          (when (gethash position seen)
            (user-error "Batch insertion carets share position %d" position))
          (puthash position t seen)
@@ -753,39 +771,78 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
           :id (selection-batch-snapshot-selection-id selection)
           :anchor position :cursor position))))))
 
-(defun selection-first--enter-insert (after-p)
-  "Enter singleton native or plural batch insertion, at ends when AFTER-P."
+(defun selection-first--enter-insert (cursor-p)
+  "Enter singleton native or plural insertion at a directed endpoint.
+Use each selection's cursor endpoint when CURSOR-P, otherwise its anchor."
   (let* ((snapshot (selection-first-current-snapshot))
          (selections (selection-batch-snapshot-selections snapshot)))
     (if (= 1 (length selections))
-        (let ((selection (aref selections 0)))
-          (when (selection-first--own-session-p) (selection-batch-collapse))
-          (goto-char (if after-p
-                         (selection-batch-selection-end selection)
-                       (selection-batch-selection-beginning selection)))
-          (deactivate-mark)
-          (selection-first--clear-selection-history)
-          (selection-first--set-state 'insert)
-          (selection-first--begin-typing-episode
-           (if after-p 'append 'insert)))
-      (selection-first--apply-transform
-       #'selection-first--batch-caret-transform after-p)
-      (selection-first--clear-selection-history)
-      (selection-first--set-state 'batch-insert)
-      (setq selection-first--batch-insert-fingerprint
-            (selection-first--batch-fingerprint))
-      (selection-first--begin-typing-episode
-       (if after-p 'append 'insert)))))
+        (let* ((selection (aref selections 0))
+               (owned-session-p (selection-first--own-session-p))
+               (old-point (point))
+               (old-mark (mark t))
+               (old-mark-active mark-active)
+               (old-history selection-first--selection-history)
+               (old-redo selection-first--selection-redo)
+               (old-state selection-first--state)
+               (old-fingerprint selection-first--batch-insert-fingerprint)
+               episode)
+          (condition-case err
+              (progn
+                ;; Prepare while the directed singleton and its frontend view
+                ;; are still intact.  A signalling prepare is therefore a
+                ;; semantic no-op, just as it is for plural insertion.
+                (selection-first--begin-typing-episode
+                 (if cursor-p 'insert 'append))
+                (setq episode selection-first--typing-episode)
+                (when owned-session-p (selection-batch-collapse))
+                (goto-char
+                 (if cursor-p
+                     (selection-batch-snapshot-selection-cursor selection)
+                   (selection-batch-snapshot-selection-anchor selection)))
+                (deactivate-mark)
+                (selection-first--clear-selection-history)
+                (selection-first--set-state 'insert))
+            ((error quit)
+             (selection-first--discard-typing-episode episode)
+             (if owned-session-p
+                 (selection-batch-install-snapshot snapshot t)
+               (goto-char old-point)
+               (when old-mark (set-mark old-mark))
+               (setq mark-active old-mark-active)
+               (when old-mark-active (activate-mark)))
+             (setq selection-first--selection-history old-history
+                   selection-first--selection-redo old-redo
+                   selection-first--batch-insert-fingerprint old-fingerprint)
+             (selection-first--set-state old-state)
+             (signal (car err) (cdr err)))))
+      (let (episode)
+        (condition-case err
+            (progn
+              ;; Preparation owns no semantic/frontend transition, so a
+              ;; signalling prepare leaves the exact directed set untouched.
+              (selection-first--begin-typing-episode
+               (if cursor-p 'insert 'append))
+              (setq episode selection-first--typing-episode)
+              (selection-first--apply-transform
+               #'selection-first--batch-endpoint-transform cursor-p)
+              (selection-first--clear-selection-history)
+              (selection-first--set-state 'batch-insert)
+              (setq selection-first--batch-insert-fingerprint
+                    (selection-first--batch-fingerprint)))
+          ((error quit)
+           (selection-first--discard-typing-episode episode)
+           (signal (car err) (cdr err))))))))
 
 (defun selection-first-insert ()
-  "Enter native singleton or plural transactional insertion at beginnings."
-  (interactive)
-  (selection-first--enter-insert nil))
-
-(defun selection-first-append ()
-  "Enter native singleton or plural transactional insertion at ends."
+  "Enter native singleton or plural transactional insertion at cursors."
   (interactive)
   (selection-first--enter-insert t))
+
+(defun selection-first-append ()
+  "Enter native singleton or plural transactional insertion at anchors."
+  (interactive)
+  (selection-first--enter-insert nil))
 
 (defun selection-first--batch-fingerprint ()
   "Return the current complete batch-insert ownership fingerprint."
@@ -1028,8 +1085,8 @@ invoke or replay `self-insert-command'."
     ("SPC u" selection-first-selection-undo "History" "Undo selection-only transformation")
     ("SPC U" selection-first-selection-redo "History" "Redo selection-only transformation")
     ("SPC q" selection-first-collapse "Gather" "Collapse to primary selection")
-    ("i" selection-first-insert "Insert" "Insert at selection beginnings")
-    ("a" selection-first-append "Insert" "Insert at selection ends")
+    ("i" selection-first-insert "Insert" "Insert at directed cursor endpoints")
+    ("a" selection-first-append "Insert" "Insert at anchor endpoints")
     ("I" selection-first-insert-before-all "Insert" "Insert fixed text before selections")
     ("A" selection-first-insert-after-all "Insert" "Insert fixed text after selections")
     ("." selection-first-repeat "Operate" "Repeat last semantic selection recipe")

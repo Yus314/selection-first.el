@@ -69,6 +69,29 @@
                           (selection-batch--live-selection-cursor-marker selection))))
    (copy-sequence (selection-batch--session-overlays session))))
 
+(defun selection-batch-benchmark--assert-view-cardinality (session count context)
+  "Assert SESSION's role cardinality for COUNT selections in CONTEXT."
+  (let* ((overlays (selection-batch--session-overlays session))
+         (ranges (cl-count 'range overlays
+                           :key (lambda (overlay)
+                                  (overlay-get overlay 'selection-batch-role))))
+         (cursors (cl-count 'cursor overlays
+                            :key (lambda (overlay)
+                                   (overlay-get overlay 'selection-batch-role))))
+         (native-owner
+          (cl-find session selection-batch--installed-window-cursors
+                   :key (lambda (entry) (nth 2 entry)) :test #'eq)))
+    (selection-batch-benchmark--assert
+     (= (1- count) ranges) "%s range overlay count is not %d"
+     context (1- count))
+    (selection-batch-benchmark--assert
+     (= (if native-owner 0 (1- count)) cursors)
+     "%s cursor overlay count is not %d"
+     context (if native-owner 0 (1- count)))
+    (selection-batch-benchmark--assert
+     (= (length overlays) (+ ranges cursors))
+     "%s has an unexpected overlay role" context)))
+
 (defun selection-batch-benchmark--cleanup-and-assert (buffer artifacts)
   "Clean BUFFER's session and assert that captured ARTIFACTS do not leak."
   (when selection-batch--session
@@ -131,10 +154,8 @@ Return the `(elapsed-seconds gc-count gc-seconds)' from `benchmark-call'."
              (selection-batch-benchmark--assert
               (equal (buffer-string) (selection-batch-benchmark--text count))
               "install changed fixture text")
-             (selection-batch-benchmark--assert
-              (= (1- count)
-                 (length (selection-batch--session-overlays selection-batch--session)))
-              "install overlay count is not %d" (1- count)))
+             (selection-batch-benchmark--assert-view-cardinality
+              selection-batch--session count "install"))
             ('overlay-refresh
              (selection-batch-install-snapshot snapshot)
              (let ((old (copy-sequence
@@ -147,10 +168,8 @@ Return the `(elapsed-seconds gc-count gc-seconds)' from `benchmark-call'."
                (dolist (overlay old)
                  (selection-batch-benchmark--assert
                   (null (overlay-buffer overlay)) "refresh retained an old overlay")))
-             (selection-batch-benchmark--assert
-              (= (1- count)
-                 (length (selection-batch--session-overlays selection-batch--session)))
-              "refresh overlay count is not %d" (1- count))
+             (selection-batch-benchmark--assert-view-cardinality
+              selection-batch--session count "refresh")
              (selection-batch-benchmark--assert
               (= count (selection-batch-count)) "refresh count is not %d" count)
              (selection-batch-benchmark--assert
@@ -188,7 +207,7 @@ Return the `(elapsed-seconds gc-count gc-seconds)' from `benchmark-call'."
                (insert (make-string selection-batch-benchmark-large-padding ?.))
                (setq snapshot (selection-batch-benchmark--snapshot buffer count)))
              (selection-batch-install-snapshot
-              (selection-first--batch-caret-transform snapshot nil))
+              (selection-first--batch-endpoint-transform snapshot nil))
              (selection-first--set-state 'batch-insert)
              (setq selection-first--batch-insert-fingerprint
                    (selection-first--batch-fingerprint))
