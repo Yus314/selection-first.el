@@ -376,7 +376,9 @@
           (set-window-buffer window buffer)
           (with-current-buffer buffer
             (insert "abcdef")
-            (cl-letf (((symbol-function 'set-window-extra-cursors)
+            (cl-letf (((symbol-function 'window-extra-cursors)
+                       (lambda (&optional _candidate) installed))
+                      ((symbol-function 'set-window-extra-cursors)
                        (lambda (candidate cursors)
                          (setq installed cursors)
                          (push (list candidate
@@ -555,7 +557,9 @@
           (select-window first)
           (with-current-buffer buffer
             (insert "abcdef")
-            (cl-letf (((symbol-function 'set-window-extra-cursors)
+            (cl-letf (((symbol-function 'window-extra-cursors)
+                       (lambda (&optional _window) nil))
+                      ((symbol-function 'set-window-extra-cursors)
                        (lambda (_window _cursors)))
                       ((symbol-function 'window-cursor-type)
                        (lambda (&optional window)
