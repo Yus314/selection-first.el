@@ -35,14 +35,15 @@
         let
           pkgs = pkgsFor system;
           emacs = pkgs.emacs-unstable-pgtk;
+          kakouneCommandGolfSource = pkgs.fetchFromGitHub {
+            owner = "mawww";
+            repo = "kakoune";
+            rev = "018d402301696834f4ff8443b3cd3df70c13a137";
+            hash = "sha256-ha9B0BrckJa4SmR2niEcE869H2LF5XSfvxEiSE3UFqg=";
+          };
           kakouneCommandGolf = pkgs.kakoune-unwrapped.overrideAttrs (_old: {
             version = "018d402301696834f4ff8443b3cd3df70c13a137";
-            src = pkgs.fetchFromGitHub {
-              owner = "mawww";
-              repo = "kakoune";
-              rev = "018d402301696834f4ff8443b3cd3df70c13a137";
-              hash = "sha256-ha9B0BrckJa4SmR2niEcE869H2LF5XSfvxEiSE3UFqg=";
-            };
+            src = kakouneCommandGolfSource;
           });
         in
         {
@@ -65,6 +66,7 @@
             '';
           };
           kakoune-command-golf = kakouneCommandGolf;
+          kakoune-command-golf-source = kakouneCommandGolfSource;
         }
       );
 

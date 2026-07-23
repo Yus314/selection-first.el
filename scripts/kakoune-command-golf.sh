@@ -9,11 +9,26 @@ for tool in jq base64 cmp timeout; do
   command -v "$tool" >/dev/null || { printf 'required tool is unavailable: %s\n' "$tool" >&2; exit 2; }
 done
 timeout_bin=$(command -v timeout)
-kak=${KAKOUNE:-}
-if [[ -z $kak ]]; then
-  out=$(nix build "path:${root}#kakoune-command-golf" --no-link --print-out-paths)
-  kak="$out/bin/kak"
-fi
+[[ -z ${KAKOUNE:-} ]] || {
+  printf 'KAKOUNE override is forbidden: executable provenance must come from the pinned flake derivation\n' >&2
+  exit 2
+}
+out=$(nix build "path:${root}#kakoune-command-golf" --no-link --print-out-paths)
+source_out=$(nix build "path:${root}#kakoune-command-golf-source" --no-link --print-out-paths)
+drv=$(nix path-info --derivation "$out")
+source_drv=$(nix path-info --derivation "$source_out")
+source_drv_name=${source_drv#/nix/store/}
+[[ $(realpath "$out/bin/kak") == "$out"/* ]] || {
+  printf 'Kakoune executable is outside the pinned package output\n' >&2
+  exit 2
+}
+nix derivation show "$drv" | jq -e --arg source_drv "$source_drv_name" \
+  '.derivations | to_entries | length == 1
+   and (.[0].value.inputs.drvs | has($source_drv))' >/dev/null || {
+  printf 'Kakoune derivation does not reference the pinned fixed-output source derivation\n' >&2
+  exit 2
+}
+kak="$out/bin/kak"
 version=$($kak -version)
 actual=${version##* }
 actual=${actual#v}

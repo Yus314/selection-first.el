@@ -35,7 +35,7 @@ make golf
 
 Report mode does not merely count declarations:
 
-1. Emacs validates the corpus and generates a data-only JSON manifest for every specified Kakoune record.
+1. Emacs validates the corpus and generates a data-only JSON manifest for every specified Kakoune record. The runner refuses executable overrides, resolves the binary inside the pinned flake package output, and verifies that package's actual Nix derivation directly references the separately exposed fixed-output source derivation before accepting the revision string.
 2. The pinned binary consumes that manifest (no hardcoded case table), installs the declared fixture and initial selection, executes the exact event array, and checks bytes, raw selection descriptor, register contract, and undo where a text change occurred.
 3. Emacs requires the matching verified Kakoune result artifact, executes every specified selection-first event array through `execute-kbd-macro`, and asserts the declared oracle before emitting a count.
 
