@@ -35,6 +35,15 @@
         let
           pkgs = pkgsFor system;
           emacs = pkgs.emacs-unstable-pgtk;
+          kakouneCommandGolf = pkgs.kakoune-unwrapped.overrideAttrs (_old: {
+            version = "018d402301696834f4ff8443b3cd3df70c13a137";
+            src = pkgs.fetchFromGitHub {
+              owner = "mawww";
+              repo = "kakoune";
+              rev = "018d402301696834f4ff8443b3cd3df70c13a137";
+              hash = "sha256-ha9B0BrckJa4SmR2niEcE869H2LF5XSfvxEiSE3UFqg=";
+            };
+          });
         in
         {
           default = pkgs.stdenvNoCC.mkDerivation {
@@ -55,6 +64,7 @@
               runHook postInstall
             '';
           };
+          kakoune-command-golf = kakouneCommandGolf;
         }
       );
 
@@ -98,6 +108,9 @@
             packages = [
               pkgs.emacs-unstable-pgtk
               pkgs.git
+              pkgs.bash
+              pkgs.coreutils
+              pkgs.jq
             ];
           };
         }

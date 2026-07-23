@@ -1,0 +1,454 @@
+;;; selection-first-command-golf-test.el --- Executable command golf -*- lexical-binding: t; -*-
+
+(require 'ert)
+(require 'json)
+(require 'cl-lib)
+(require 'selection-first)
+(require 'selection-first-command-golf-corpus)
+
+(defconst selection-first-command-golf-semantic-execution-enabled nil
+  "Non-nil only after both runners reliably export semantic raw state.")
+
+(defun selection-first-command-golf-event-count (events)
+  (unless (and (listp events) events) (error "Events must be a nonempty list"))
+  (dolist (token events)
+    (unless (and (stringp token) (not (string-empty-p token)))
+      (error "Invalid event token"))
+    (let ((decoded (condition-case nil (kbd token)
+                     (error (error "Invalid event token: %S" token)))))
+      (unless (= (length decoded) 1)
+        (error "Event token must decode to exactly one input event: %S" token))))
+  (length events))
+
+(defun selection-first-command-golf-modified-count (events)
+  (selection-first-command-golf-event-count events)
+  (cl-count-if (lambda (token)
+                 (event-modifiers (aref (kbd token) 0)))
+               events))
+
+(defun selection-first-command-golf-prefix-transitions (events)
+  (selection-first-command-golf-event-count events)
+  (cl-loop for token in events for tail on events
+           count (and (cdr tail) (member token '("SPC" "g" "`" "<a-i>" "<a-a>")))))
+
+(defun selection-first-command-golf--observable-entry (case field)
+  (or (assq field (plist-get case :observables)) (list field 'strict)))
+
+(defun selection-first-command-golf--expected-key (field)
+  (alist-get field '((buffer . :buffer) (selections . :selections)
+                     (selected-texts . :selected-texts) (direction . :direction)
+                     (primary . :primary-index) (mode . :mode)
+                     (registers . :registers) (undo . :undo-restores-initial))))
+
+(defun selection-first-command-golf-validate-corpus (&optional corpus)
+  (let ((cases (or corpus selection-first-command-golf-corpus)) ids)
+    (dolist (case cases t)
+      (let ((id (plist-get case :id)) (status (plist-get case :status)))
+        (unless (and (stringp id) (not (string-empty-p id))) (error "Missing case id"))
+        (when (member id ids) (error "Duplicate case id: %s" id))
+        (push id ids)
+        (unless (memq status '(specified provisional deferred))
+          (error "Bad case status: %s" id))
+        (if (memq status '(provisional deferred))
+            (progn
+              (unless (and (plist-get case :reason) (plist-get case :contract))
+                (error "%s inventory case lacks reason or contract: %s" status id))
+              (dolist (editor '(:selection-first :kakoune))
+                (let ((record (plist-get case editor)))
+                  (unless (and (eq (plist-get record :status) status)
+                               (plist-get record :reason)
+                               (not (plist-member record :events))
+                               (not (plist-member record :minimality)))
+                    (error "Inventory record has executable/count evidence: %s" id)))))
+          (dolist (entry (plist-get case :observables))
+            (unless (memq (car entry) selection-first-command-golf-observable-fields)
+              (error "Unknown observable: %S" (car entry))))
+          (dolist (field selection-first-command-golf-observable-fields)
+            (pcase-let* ((entry (selection-first-command-golf--observable-entry case field))
+                         (policy (cadr entry)) (props (cddr entry))
+                         (expected (plist-get case :expected))
+                         (key (selection-first-command-golf--expected-key field)))
+              (unless (memq policy '(strict semantic ignored)) (error "Bad observable policy"))
+              (when (and (memq policy '(semantic ignored)) (not (plist-get props :reason)))
+                (error "%s observable lacks reason" policy))
+              (when (eq policy 'semantic)
+                (unless selection-first-command-golf-semantic-execution-enabled
+                  (error "Semantic corpus records are not executable yet"))
+                (unless (and (memq (plist-get props :projection)
+                                   selection-first-command-golf-projections)
+                             (plist-member props :expected))
+                  (error "Semantic observable lacks registered projection or projected oracle")))
+              (when (and (eq policy 'strict) (not (plist-member expected key)))
+                (error "Missing expected oracle for %s" field))))
+          (dolist (editor '(:selection-first :kakoune))
+            (let ((record (plist-get case editor)))
+              (selection-first-command-golf-event-count (plist-get record :events))
+              (unless (eq (plist-get record :provenance) 'executable)
+                (error "Specified record lacks executable provenance"))
+              (let ((minimality (plist-get record :minimality)))
+                (unless (and (memq (plist-get minimality :status)
+                                   '(bounded-search lower-bound reviewed))
+                             (plist-get minimality :basis)
+                             (equal (plist-get minimality :comparator-revision)
+                                    selection-first-command-golf-kakoune-revision)
+                             (or (not (eq (plist-get minimality :status) 'reviewed))
+                                 (plist-get minimality :review-revision)))
+                  (error "Incomplete minimality record"))))))))))
+
+(defun selection-first-command-golf-directed-cursor-locations (sources result editor)
+  "Project ordered SOURCES and RESULT to directed Emacs boundaries.
+SOURCES are (ANCHOR CURSOR) half-open pairs.  Kakoune RESULT entries are
+inclusive (ANCHOR CURSOR) zero-based character offsets; selection-first RESULT
+entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
+  (unless (= (length sources) (length (car result)))
+    (error "Projection changed cardinality"))
+  (let ((raw (car result)) (primary (cadr result)))
+    (unless (and (integerp primary) (<= 0 primary) (< primary (length sources)))
+      (error "Projection primary index unavailable"))
+    (list
+     (cl-mapcar
+      (lambda (source final)
+        (pcase-let ((`(,anchor ,cursor) source))
+          (when (= anchor cursor) (error "Source direction unavailable"))
+          (pcase editor
+            ('selection-first
+             (unless (= (car final) (cadr final)) (error "Result is not a caret"))
+             (car final))
+            ('kakoune
+             (let ((wanted (if (< anchor cursor) (1- cursor) anchor)))
+               (unless (and (= (car final) wanted) (= (cadr final) wanted))
+                 (error "Wrong directed Kakoune cursor"))
+               (if (< anchor cursor) cursor anchor)))
+            (_ (error "Unknown editor")))))
+      sources raw)
+     primary)))
+
+(defun selection-first-command-golf--snapshot (case)
+  (let* ((initial (plist-get case :initial))
+         (ranges (plist-get initial :ranges)))
+    (selection-batch-snapshot-create
+     :buffer (current-buffer) :buffer-tick (buffer-chars-modified-tick)
+     :generation 0 :primary-id (plist-get initial :primary)
+     :narrowing (cons (point-min) (point-max))
+     :selections
+     (vconcat
+      (mapcar (lambda (triple)
+                (selection-batch-snapshot-selection-create
+                 :id (nth 0 triple) :anchor (nth 1 triple) :cursor (nth 2 triple)))
+              ranges)))))
+
+(defun selection-first-command-golf--admissible-command-p (command state)
+  (and (not (memq command '(selection-first-native-key-once selection-first-native-once
+                            execute-extended-command call-last-kbd-macro)))
+       (pcase state
+         ('normal (selection-first--normal-command-p command))
+         ('batch-insert (selection-first--batch-command-p command))
+         ('insert (memq command '(self-insert-command newline newline-and-indent
+                                  backward-delete-char-untabify delete-forward-char
+                                  selection-first-exit-insert)))
+         (_ nil))))
+
+(defun selection-first-command-golf--capture ()
+  (let* ((snapshot (selection-first-current-snapshot))
+         (selections (append (selection-batch-snapshot-selections snapshot) nil))
+         (primary (selection-batch-snapshot-primary-id snapshot)))
+    (list :buffer (buffer-substring-no-properties (point-min) (point-max))
+          :selections (mapcar (lambda (s) (list (min (selection-batch-snapshot-selection-anchor s)
+                                                       (selection-batch-snapshot-selection-cursor s))
+                                                (max (selection-batch-snapshot-selection-anchor s)
+                                                     (selection-batch-snapshot-selection-cursor s)))) selections)
+          :raw-selections (mapcar (lambda (s) (list (selection-batch-snapshot-selection-anchor s)
+                                                     (selection-batch-snapshot-selection-cursor s)))
+                                  selections)
+          :selected-texts (mapcar (lambda (s)
+                                    (buffer-substring-no-properties
+                                     (min (selection-batch-snapshot-selection-anchor s)
+                                          (selection-batch-snapshot-selection-cursor s))
+                                     (max (selection-batch-snapshot-selection-anchor s)
+                                          (selection-batch-snapshot-selection-cursor s)))) selections)
+          :direction (mapcar (lambda (s) (if (<= (selection-batch-snapshot-selection-anchor s)
+                                                  (selection-batch-snapshot-selection-cursor s))
+                                              'forward 'backward)) selections)
+          :primary-index (cl-position primary selections :key #'selection-batch-snapshot-selection-id :test #'equal)
+          :mode selection-first--state
+          :registers (list :typed-vector selection-batch-register))))
+
+(defun selection-first-command-golf-run-selection-first (case)
+  (when (eq (plist-get (plist-get case :selection-first) :status) 'unsupported)
+    (cl-return-from selection-first-command-golf-run-selection-first 'unsupported))
+  (let* ((fixture (plist-get case :fixture))
+         (initial-registers (plist-get (plist-get case :initial) :registers))
+         (selection-batch-register
+          (copy-tree (plist-get initial-registers :typed-vector)))
+         (selection-batch-last-recipe nil)
+         trace)
+    (with-temp-buffer
+      (buffer-disable-undo) (insert fixture) (buffer-enable-undo) (set-buffer-modified-p nil)
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (selection-first-mode 1)
+        (selection-first-install-snapshot (selection-first-command-golf--snapshot case))
+        (unwind-protect
+            (let ((advice (lambda (original command &rest args)
+                            (let ((state selection-first--state))
+                              (push (list state command) trace)
+                              (unless (selection-first-command-golf--admissible-command-p command state)
+                                (error "Inadmissible command trace: %S" (reverse trace)))
+                              (apply original command args)))))
+              (advice-add 'command-execute :around advice)
+              (unwind-protect
+                  (progn
+                  (execute-kbd-macro
+                   (kbd (mapconcat #'identity
+                                   (plist-get (plist-get case :selection-first) :events) " ")))
+                  (let* ((state (selection-first-command-golf--capture))
+                         (changed (not (equal fixture (plist-get state :buffer))))
+                         (undo-ok (if changed
+                                      (progn
+                                        (undo-only 1)
+                                        (equal fixture (buffer-string)))
+                                    t)))
+                    (setq state (plist-put state :undo-restores-initial undo-ok))
+                    (plist-put state :trace (mapcar #'cadr (reverse trace)))
+                    state))
+                (advice-remove 'command-execute advice)))
+          (when selection-first-mode (selection-first-mode -1))
+          (when selection-batch--session
+            (selection-batch--cleanup selection-batch--session nil t))
+          (when (or selection-first-mode selection-batch--session
+                    selection-first--typing-episode)
+            (error "Command-golf runner leaked frontend state")))))))
+
+(defun selection-first-command-golf--project (projection sources result editor)
+  (pcase projection
+    ('directed-cursor-locations
+     (selection-first-command-golf-directed-cursor-locations sources result editor))
+    (_ (error "Unregistered semantic projection: %S" projection))))
+
+(defun selection-first-command-golf--assert-selection-result (case actual)
+  (dolist (field selection-first-command-golf-observable-fields)
+    (let* ((entry (selection-first-command-golf--observable-entry case field))
+           (policy (cadr entry)) (props (cddr entry))
+           (key (selection-first-command-golf--expected-key field)))
+      (pcase policy
+        ('strict
+         (should (equal (plist-get (plist-get case :expected) key)
+                        (plist-get actual key))))
+        ('semantic
+         (let* ((sources (mapcar #'cdr (plist-get (plist-get case :initial) :ranges)))
+                (raw (list (plist-get actual :raw-selections)
+                           (plist-get actual :primary-index))))
+           (should (equal (plist-get props :expected)
+                          (selection-first-command-golf--project
+                           (plist-get props :projection) sources raw 'selection-first)))))))))
+
+(ert-deftest selection-first-command-golf-schema-valid ()
+  (should (selection-first-command-golf-validate-corpus)))
+(ert-deftest selection-first-command-golf-counting-diagnostics ()
+  (should (= 3 (selection-first-command-golf-event-count '("SPC" "a" "M-x"))))
+  (should (= 1 (selection-first-command-golf-modified-count '("SPC" "a" "M-x"))))
+  (should (= 1 (selection-first-command-golf-prefix-transitions '("SPC" "a"))))
+  ;; A packed token used to under-count as one and diagnostics accepted it too.
+  (dolist (fn '(selection-first-command-golf-event-count
+                selection-first-command-golf-modified-count
+                selection-first-command-golf-prefix-transitions))
+    (should-error (funcall fn '("n d")))))
+(ert-deftest selection-first-command-golf-schema-rejects-duplicates ()
+  (should-error (selection-first-command-golf-validate-corpus
+                 (list (car selection-first-command-golf-corpus)
+                       (car selection-first-command-golf-corpus)))))
+(ert-deftest selection-first-command-golf-schema-rejects-incomplete-contracts ()
+  (let ((base (car selection-first-command-golf-corpus)))
+    (dolist (bad
+             (list
+              (plist-put (copy-tree base) :observables '((bogus strict)))
+              (plist-put (copy-tree base) :observables '((buffer ignored)))
+              (plist-put (copy-tree base) :observables
+                         '((buffer semantic :reason "named but invalid"
+                                   :projection bogus)))
+              (let ((case (copy-tree base)))
+                (plist-put case :expected
+                           '(:selections ((2 3)) :selected-texts ("b")
+                             :direction (forward) :primary-index 0 :mode normal
+                             :registers (:typed-vector nil) :undo-restores-initial t))
+                case)
+              (let ((case (copy-tree base)))
+                (plist-put (plist-get case :kakoune) :minimality nil)
+                case)
+              (let ((case (copy-tree base)))
+                (plist-put case :selection-first nil)
+                case)
+              (let ((case (copy-tree (cl-find 'provisional selection-first-command-golf-corpus
+                                               :key (lambda (it) (plist-get it :status))))))
+                (plist-put (plist-get case :kakoune) :events '("w"))
+                case)))
+      (should-error (selection-first-command-golf-validate-corpus (list bad))))))
+
+(ert-deftest selection-first-command-golf-register-fixture-is-isolated ()
+  (let* ((case (copy-tree (car selection-first-command-golf-corpus)))
+         (selection-batch-register '("outer")))
+    (plist-put (plist-get case :initial) :registers '(:typed-vector ("fixture")))
+    (let ((actual (selection-first-command-golf-run-selection-first case)))
+      (should (equal '("fixture") (plist-get (plist-get actual :registers) :typed-vector)))
+      (should (equal '("outer") selection-batch-register)))))
+
+(ert-deftest selection-first-command-golf-manifest-is-generated-from-specified-corpus ()
+  (let ((path (make-temp-file "selection-first-golf-manifest")))
+    (unwind-protect
+        (progn
+          (selection-first-command-golf-write-kakoune-manifest path)
+          (let* ((json (json-parse-string
+                        (with-temp-buffer (insert-file-contents path) (buffer-string))
+                        :object-type 'alist :array-type 'list))
+                 (records (alist-get 'cases json)))
+            (should (= 4 (length records)))
+            (should (equal (mapcar (lambda (case) (plist-get case :id))
+                                   (cl-remove-if-not
+                                    (lambda (case) (eq (plist-get case :status) 'specified))
+                                    selection-first-command-golf-corpus))
+                           (mapcar (lambda (record) (alist-get 'id record)) records)))
+            (should (equal '("l") (alist-get 'events (car records))))))
+      (delete-file path))))
+
+(ert-deftest selection-first-command-golf-report-executes-and-asserts-corpus ()
+  (let* ((case (copy-tree (car selection-first-command-golf-corpus)))
+         (selection-first-command-golf-corpus (list case))
+         (results (make-temp-file "selection-first-golf-results"))
+         (old (getenv "SELECTION_FIRST_KAKOUNE_RESULTS")))
+    (unwind-protect
+        (progn
+          (with-temp-file results
+            (insert (json-serialize
+                     `((type . "kakoune-case") (id . ,(plist-get case :id))
+                       (revision . ,selection-first-command-golf-kakoune-revision)
+                       (passed . t))) "\n"))
+          (setenv "SELECTION_FIRST_KAKOUNE_RESULTS" results)
+          (plist-put (plist-get case :expected) :buffer "deliberately wrong\n")
+          (should-error (selection-first-command-golf-report)))
+      (setenv "SELECTION_FIRST_KAKOUNE_RESULTS" old)
+      (delete-file results))))
+
+(ert-deftest selection-first-command-golf-projection-directed-boundaries ()
+  ;; Forward one-character at BOF and backward wider selection project to the
+  ;; same explicit boundary oracle for both raw editor representations.
+  (let ((sources '((0 1) (4 2))) (expected '((1 4) 0)))
+    (should (equal expected
+                   (selection-first-command-golf--project
+                    'directed-cursor-locations sources '(((0 0) (4 4)) 0) 'kakoune)))
+    (should (equal expected
+                   (selection-first-command-golf--project
+                    'directed-cursor-locations sources '(((1 1) (4 4)) 0) 'selection-first))))
+  ;; Character offsets, rather than bytes, keep a wider Unicode/EOL/EOF case
+  ;; direction-aware.  The expected projected value is intentionally explicit.
+  (should (equal '((3 8 9) 2)
+                 (selection-first-command-golf--project
+                  'directed-cursor-locations '((1 3) (8 5) (8 9))
+                  '(((2 2) (8 8) (8 8)) 2) 'kakoune)))
+  (should-error (selection-first-command-golf-directed-cursor-locations
+                 '((0 1)) '(((0 2)) 0) 'kakoune))
+  (should-error (selection-first-command-golf-directed-cursor-locations
+                 '((0 0)) '(((0 0)) 0) 'selection-first)))
+(ert-deftest selection-first-command-golf-rejects-native-escape-hatches ()
+  (dolist (command '(selection-first-native-key-once selection-first-native-once
+                     execute-extended-command call-last-kbd-macro forward-char))
+    (should-not (selection-first-command-golf--admissible-command-p command 'normal))))
+(ert-deftest selection-first-command-golf-executable-selection-first-cases ()
+  (dolist (case selection-first-command-golf-corpus)
+    (when (eq (plist-get (plist-get case :selection-first) :provenance) 'executable)
+      (selection-first-command-golf--assert-selection-result
+       case (selection-first-command-golf-run-selection-first case)))))
+
+(defun selection-first-command-golf-write-kakoune-manifest (path)
+  "Write executable Kakoune records to PATH as data-only JSON.
+No Lisp forms or shell fragments are serialized."
+  (selection-first-command-golf-validate-corpus)
+  (let (records)
+    (dolist (case selection-first-command-golf-corpus)
+      (when (eq (plist-get case :status) 'specified)
+        (let ((kak (plist-get case :kakoune)))
+          (push `((id . ,(plist-get case :id))
+                  (fixture_base64 . ,(base64-encode-string (plist-get case :fixture) t))
+                  (initial_selection . ,(plist-get kak :initial-selection))
+                  (events . ,(vconcat (plist-get kak :events)))
+                  (expected_base64 . ,(base64-encode-string
+                                       (plist-get (plist-get case :expected) :buffer) t))
+                  (expected_selection_desc . ,(plist-get kak :expected-selection-desc))
+                  (check_empty_register . t)
+                  (check_undo . ,(and
+                                   (eq (cadr (selection-first-command-golf--observable-entry case 'undo))
+                                       'strict)
+                                   (not (equal (plist-get case :fixture)
+                                               (plist-get (plist-get case :expected) :buffer))))))
+                records))))
+    (with-temp-file path
+      (insert (json-serialize
+               `((schema . ,selection-first-command-golf-schema)
+                 (revision . ,selection-first-command-golf-kakoune-revision)
+                 (cases . ,(vconcat (nreverse records)))))))))
+
+(defun selection-first-command-golf--verified-kakoune-ids ()
+  (let ((path (getenv "SELECTION_FIRST_KAKOUNE_RESULTS")) ids)
+    (unless (and path (file-readable-p path))
+      (error "Kakoune result artifact is required for report mode"))
+    (with-temp-buffer
+      (insert-file-contents path)
+      (goto-char (point-min))
+      (while (not (eobp))
+        (let ((record (json-parse-string
+                       (buffer-substring-no-properties (line-beginning-position)
+                                                       (line-end-position))
+                       :object-type 'alist)))
+          (when (equal (alist-get 'type record) "kakoune-case")
+            (unless (and (eq (alist-get 'passed record) t)
+                         (equal (alist-get 'revision record)
+                                selection-first-command-golf-kakoune-revision))
+              (error "Unverified Kakoune result record"))
+            (when (member (alist-get 'id record) ids) (error "Duplicate Kakoune result"))
+            (push (alist-get 'id record) ids)))
+        (forward-line 1)))
+    ids))
+
+(defun selection-first-command-golf-report ()
+  (selection-first-command-golf-validate-corpus)
+  (let ((verified (selection-first-command-golf--verified-kakoune-ids))
+        (positive 0) (specified 0) (provisional 0))
+    (dolist (case selection-first-command-golf-corpus)
+      (if (eq (plist-get case :status) 'provisional)
+          (cl-incf provisional)
+        (cl-incf specified)
+        (unless (member (plist-get case :id) verified)
+          (error "Missing Kakoune execution for corpus case: %s" (plist-get case :id)))
+        ;; Report mode is itself the selection-first executor and oracle gate.
+        (selection-first-command-golf--assert-selection-result
+         case (selection-first-command-golf-run-selection-first case))
+        (let* ((sf (plist-get case :selection-first)) (kak (plist-get case :kakoune))
+               (sf-events (plist-get sf :events)) (k-events (plist-get kak :events))
+               (kc (selection-first-command-golf-event-count k-events))
+               (sc (selection-first-command-golf-event-count sf-events))
+               (delta (- sc kc))
+               (digest (secure-hash 'sha256 (format "%S" (list (plist-get case :expected)
+                                                                 (plist-get case :observables))))))
+          (when (> delta 0) (cl-incf positive))
+          (princ (json-serialize
+                  `((schema . ,selection-first-command-golf-schema) (type . "case")
+                    (id . ,(plist-get case :id)) (status . "specified")
+                    (tier . ,(symbol-name (plist-get case :tier)))
+                    (selection_first_count . ,sc) (kakoune_count . ,kc) (delta . ,delta)
+                    (selection_first_modified . ,(selection-first-command-golf-modified-count sf-events))
+                    (selection_first_prefixes . ,(selection-first-command-golf-prefix-transitions sf-events))
+                    (kakoune_provenance . "executable")
+                    (minimality . ,(symbol-name (plist-get (plist-get kak :minimality) :status)))
+                    (result_digest . ,digest))))
+          (terpri))))
+    (unless (= (length verified) specified)
+      (error "Kakoune result artifact contains unknown or extra cases"))
+    (princ (json-serialize
+            `((schema . ,selection-first-command-golf-schema) (type . "summary")
+              (required_inventory . ,(length selection-first-command-golf-corpus))
+              (specified . ,specified) (executable . ,specified)
+              (provisional_requirements . ,provisional)
+              (positive_deltas . ,positive) (release_gate . "blocked"))))
+    (terpri)))
+
+(provide 'selection-first-command-golf-test)
+;;; selection-first-command-golf-test.el ends here

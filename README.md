@@ -103,8 +103,18 @@ make test
 make compile
 make benchmark
 make smoke
+make golf                    # Phase 0 report; required gaps stay visible
+./scripts/command-golf.sh --strict  # release gate; expected to fail at checkpoint
 nix flake check path:.
 ```
+
+The command-golf task inventory and pinned Kakoune runner are documented in
+[`docs/command-golf.md`](docs/command-golf.md). At the Phase 0 checkpoint only
+four contracts are specified/executable; 76 named requirements remain
+provisional and have no counts or shortest-known approval. Report mode executes
+and checks the four contracts, while strict mode is the intentionally blocked
+release gate. This is not a parity claim. Neither mode loads personal Kakoune
+configuration.
 
 The benchmark gates are regression guards, not cross-machine latency promises.
 For an isolated subjective check of native cursors, directed endpoints, and

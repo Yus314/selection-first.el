@@ -14,4 +14,6 @@ exec emacs --batch --quick \
   -l "$test_dir/selection-batch-operators-test.el" \
   -l "$test_dir/selection-batch-integration-test.el" \
   -l "$test_dir/selection-first-test.el" \
+  -l "$test_dir/selection-first-command-golf-corpus.el" \
+  -l "$test_dir/selection-first-command-golf-test.el" \
   -f ert-run-tests-batch-and-exit
