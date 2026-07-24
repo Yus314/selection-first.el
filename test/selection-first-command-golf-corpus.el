@@ -21,7 +21,8 @@
      previous-character next-character move-horizontal extend-horizontal move-vertical extend-vertical
      previous-word next-word beginning-of-line end-of-line whole-line-excluding-newline
      whole-line-including-newline whole-buffer find-character-forward till-character-forward
-     find-character-backward till-character-backward repeat-find reverse-direction collapse-directed-cursors)
+     find-character-backward till-character-backward repeat-find reverse-direction collapse-directed-cursors
+     counted-next-character-10 counted-find-forward-2)
     (B
      next-equal-occurrence previous-equal-occurrence all-equal-occurrences regexp-accessible-buffer
      regexp-inside-selections split-multiline-lines split-by-regexp keep-regexp drop-regexp
@@ -33,7 +34,8 @@
      lowercase capitalize swap-case join-lines indent unindent trim-whitespace text-undo text-redo selection-undo
      selection-redo repeat-delete repeat-fixed-replacement repeat-insert repeat-append repeat-change)
     (D
-     inner-word whole-word inner-WORD whole-WORD inner-quotes whole-quotes parentheses brackets braces
+     inner-word whole-word inner-WORD whole-WORD inner-quotes whole-quotes
+     inner-grave-quotes whole-grave-quotes parentheses brackets braces
      angle-brackets number-object argument-object paragraph-object indentation-block nested-object object-repeat)))
 
 (defun selection-first-command-golf--provisional-case (id tier)

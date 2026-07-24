@@ -120,9 +120,21 @@
            "%S survived cleanup" hook))))
     (when (buffer-live-p buffer) (kill-buffer buffer))))
 
+(defun selection-batch-benchmark--cpu-call (function)
+  "Call FUNCTION once and return benchmark-compatible process CPU metrics."
+  (let ((started (current-cpu-time))
+        (gc-count-before gcs-done)
+        (gc-seconds-before gc-elapsed))
+    (funcall function)
+    (list (float-time (time-subtract (current-cpu-time) started))
+          (- gcs-done gc-count-before)
+          (- gc-elapsed gc-seconds-before))))
+
 (defun selection-batch-benchmark--one (operation count)
   "Run and validate one timed OPERATION fixture at selection COUNT.
-Return the `(elapsed-seconds gc-count gc-seconds)' from `benchmark-call'."
+Return `(elapsed-seconds gc-count gc-seconds)'.  The pure transform uses
+process CPU time so parallel Nix checks cannot consume its 20ms wall budget;
+editor operations retain `benchmark-call' wall-clock timing."
   (selection-batch-benchmark--assert
    (null selection-batch--session) "fixture started with a live session")
   (pcase-let* ((`(,buffer ,snapshot) (selection-batch-benchmark--prepare count))
@@ -134,9 +146,9 @@ Return the `(elapsed-seconds gc-count gc-seconds)' from `benchmark-call'."
             ('pure-char-transform
              (garbage-collect)
              (setq sample
-                   (benchmark-call
+                   (selection-batch-benchmark--cpu-call
                     (lambda ()
-                      (selection-first--char-motion snapshot 1 nil)) 1))
+                      (selection-first--char-motion snapshot 1 nil))))
              (let ((candidate (selection-first--char-motion snapshot 1 nil)))
                (selection-batch-benchmark--assert
                 (= count (length (selection-batch-snapshot-selections candidate)))
@@ -253,6 +265,8 @@ Return the `(elapsed-seconds gc-count gc-seconds)' from `benchmark-call'."
          (cl-loop repeat selection-batch-benchmark-iterations
                   collect (selection-batch-benchmark--one operation count))))
     `((operation . ,(symbol-name operation))
+      (clock . ,(if (eq operation 'pure-char-transform)
+                    "process-cpu" "wall"))
       (count . ,count)
       (iterations . ,selection-batch-benchmark-iterations)
       (warmups . ,selection-batch-benchmark-warmups)

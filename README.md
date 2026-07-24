@@ -157,6 +157,9 @@ parity claim. Neither mode loads personal Kakoune configuration, and all
 manifests and reports are written under a temporary directory.
 
 The benchmark gates are regression guards, not cross-machine latency promises.
+The pure-transform threshold uses process CPU time so concurrent Nix checks do
+not consume its budget; editor-facing operations retain wall-clock timing.  Each
+JSON result records its `clock` explicitly.
 For an isolated subjective check of native cursors, directed endpoints, and
 one-undo typing, see [`docs/human-dogfood.md`](docs/human-dogfood.md).
 

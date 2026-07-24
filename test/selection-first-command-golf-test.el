@@ -57,12 +57,23 @@
                      (registers . :registers) (undo . :undo-restores-initial))))
 
 (defun selection-first-command-golf-validate-corpus (&optional corpus)
-  (let ((cases (or corpus selection-first-command-golf-corpus)) ids)
+  (let* ((cases (or corpus selection-first-command-golf-corpus))
+         (required
+          (mapcar #'symbol-name
+                  (apply #'append
+                         (mapcar (lambda (entry) (copy-sequence (cdr entry)))
+                                 selection-first-command-golf--required-inventory))))
+         ids)
+    (unless cases (error "Command-golf corpus is empty"))
     (dolist (case cases t)
       (let ((id (plist-get case :id)) (status (plist-get case :status)))
         (unless (and (stringp id) (not (string-empty-p id))) (error "Missing case id"))
         (when (member id ids) (error "Duplicate case id: %s" id))
+        (unless (member id required) (error "Case is not in required inventory: %s" id))
         (push id ids)
+        (when (= (length ids) (length cases))
+          (unless (= (length ids) (length required))
+            (error "Corpus does not exactly cover required inventory")))
         (unless (memq status '(specified provisional deferred))
           (error "Bad case status: %s" id))
         (if (memq status '(provisional deferred))
@@ -304,6 +315,16 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
   (should-error (selection-first-command-golf-validate-corpus
                  (list (car selection-first-command-golf-corpus)
                        (car selection-first-command-golf-corpus)))))
+
+(ert-deftest selection-first-command-golf-schema-enforces-required-id-set ()
+  (should-error
+   (selection-first-command-golf-validate-corpus
+    (cdr selection-first-command-golf-corpus)))
+  (let* ((corpus (copy-tree selection-first-command-golf-corpus))
+         (first (car corpus)))
+    (plist-put first :id "not-a-required-case")
+    (should-error (selection-first-command-golf-validate-corpus corpus))))
+
 (ert-deftest selection-first-command-golf-schema-rejects-incomplete-contracts ()
   (let ((base (car selection-first-command-golf-corpus)))
     (dolist (bad
@@ -459,6 +480,10 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
     (should (equal "blocked" (alist-get 'release_gate summary))))
   (let ((summary (selection-first-command-golf--summary-record 86 39 47 1)))
     (should (equal "fail" (alist-get 'metric_gate summary)))
+    (should (equal "blocked" (alist-get 'release_gate summary))))
+  (let ((summary (selection-first-command-golf--summary-record 86 86 0 1)))
+    (should (equal "fail" (alist-get 'metric_gate summary)))
+    (should (equal "blocked" (alist-get 'parity_claim summary)))
     (should (equal "blocked" (alist-get 'release_gate summary)))))
 
 (ert-deftest selection-first-command-golf-executable-selection-first-cases ()
@@ -619,10 +644,21 @@ No Lisp forms or shell fragments are serialized."
     (executable . ,specified) (provisional_requirements . ,provisional)
     (positive_deltas . ,positive)
     (metric_gate . ,(if (> positive 0) "fail" "pass"))
-    (parity_claim . ,(if (> provisional 0) "blocked" "eligible"))
+    (parity_claim . ,(if (or (> provisional 0) (> positive 0))
+                         "blocked" "eligible"))
     (release_gate . ,(if (or (> positive 0) (> provisional 0)) "blocked" "pass"))))
 
+(defun selection-first-command-golf--print-json-line (record)
+  "Write RECORD as one portable UTF-8 JSON line to standard output."
+  (let* ((json (json-serialize record))
+         (characters (if (multibyte-string-p json)
+                         json
+                       (decode-coding-string json 'emacs-internal))))
+    (princ characters))
+  (terpri))
+
 (defun selection-first-command-golf-report ()
+  (set-terminal-coding-system 'utf-8-unix)
   (selection-first-command-golf-validate-corpus)
   (let ((verified (selection-first-command-golf--verified-kakoune-ids))
         (positive 0) (specified 0) (provisional 0))
@@ -637,15 +673,14 @@ No Lisp forms or shell fragments are serialized."
          case (selection-first-command-golf-run-selection-first case))
         (let ((record (selection-first-command-golf--report-record case)))
           (when (> (alist-get 'delta record) 0) (cl-incf positive))
-          (princ (json-serialize record))
-          (terpri))))
+          (selection-first-command-golf--print-json-line record))))
     (unless (= (length verified) specified)
       (error "Kakoune result artifact contains unknown or extra cases"))
-    (princ (json-serialize
-            (selection-first-command-golf--summary-record
-             (length selection-first-command-golf-corpus)
-             specified provisional positive)))
-    (terpri)))
+    (selection-first-command-golf--print-json-line
+     (selection-first-command-golf--summary-record
+      (apply #'+ (mapcar (lambda (entry) (length (cdr entry)))
+                         selection-first-command-golf--required-inventory))
+      specified provisional positive))))
 
 (provide 'selection-first-command-golf-test)
 ;;; selection-first-command-golf-test.el ends here
