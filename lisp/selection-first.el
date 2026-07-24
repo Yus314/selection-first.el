@@ -650,6 +650,21 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
   (interactive)
   (selection-first--call-batch-command #'selection-batch-delete t t))
 
+(defun selection-first-uppercase ()
+  "Uppercase every selected string atomically."
+  (interactive)
+  (selection-first--call-batch-command #'selection-batch-uppercase t t))
+
+(defun selection-first-lowercase ()
+  "Lowercase every selected string atomically."
+  (interactive)
+  (selection-first--call-batch-command #'selection-batch-lowercase t t))
+
+(defun selection-first-capitalize ()
+  "Capitalize every selected string atomically."
+  (interactive)
+  (selection-first--call-batch-command #'selection-batch-capitalize t t))
+
 (defun selection-first-change ()
   "Delete the current selections and enter singleton or plural insertion."
   (interactive)
@@ -1150,6 +1165,9 @@ invoke or replay `self-insert-command'."
     ("x" selection-first-copy "Operate" "Copy selection vector")
     ("y" selection-first-paste "Operate" "Paste selection vector")
     ("r" selection-first-replace "Operate" "Replace selections with fixed text")
+    ("U" selection-first-uppercase "Operate" "Uppercase selections")
+    ("M-l" selection-first-lowercase "Operate" "Lowercase selections")
+    ("M-c" selection-first-capitalize "Operate" "Capitalize selections")
     ("u" selection-first-undo "History" "Undo one whole-buffer text unit")
     ("q" selection-first-collapse "Exit" "Collapse to primary selection")
     ("<escape>" selection-first-collapse "Exit" "Collapse to primary selection")

@@ -49,6 +49,7 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `m` | merge overlaps only; adjacent selections remain distinct |
 | `SPC k` / `SPC d` | keep / drop selections matching a regexp |
 | `p` / `r` | atomic delete / fixed replace |
+| `U` / `M-l` / `M-c` | uppercase / lowercase / capitalize selections atomically |
 | `c` | delete selections and enter interactive insertion |
 | `I` / `A` | fixed insertion before / after every selection |
 | `x` / `y` | vector copy / broadcast-or-pairwise paste |
