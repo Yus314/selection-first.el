@@ -338,8 +338,12 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
           (let* ((json (json-parse-string
                         (with-temp-buffer (insert-file-contents path) (buffer-string))
                         :object-type 'alist :array-type 'list))
-                 (records (alist-get 'cases json)))
-            (should (= 8 (length records)))
+                 (records (alist-get 'cases json))
+                 (specified-count
+                  (cl-count-if (lambda (case)
+                                 (eq (plist-get case :status) 'specified))
+                               selection-first-command-golf-corpus)))
+            (should (= specified-count (length records)))
             (should (equal (mapcar (lambda (case) (plist-get case :id))
                                    (cl-remove-if-not
                                     (lambda (case) (eq (plist-get case :status) 'specified))

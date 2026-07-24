@@ -830,6 +830,23 @@
         (should (eq 'p (selection-batch-snapshot-primary-id
                         (selection-batch-transform-whole-buffer narrowed))))))))
 
+(ert-deftest selection-batch-task8-whole-line-coalesces-same-line-directions ()
+  (selection-batch-test--with-buffer "abcd\n"
+    (let* ((mixed (selection-batch-test--snapshot
+                   (current-buffer) '((a 1 2) (b 4 3)) 'b))
+           (mixed-result (selection-batch-transform-whole-lines mixed t)))
+      ;; The primary member represents a coalesced line and retains direction.
+      (should (equal '((b 6 1))
+                     (selection-batch-test--triples mixed-result)))
+      (should (eq 'b (selection-batch-snapshot-primary-id mixed-result))))
+    (let* ((same-direction (selection-batch-test--snapshot
+                            (current-buffer) '((a 1 2) (b 3 4)) 'b))
+           (same-result (selection-batch-transform-whole-lines
+                         same-direction t)))
+      (should (equal '((b 1 6))
+                     (selection-batch-test--triples same-result)))
+      (should (eq 'b (selection-batch-snapshot-primary-id same-result))))))
+
 (ert-deftest selection-batch-task8-empty-buffer-and-eof-lines ()
   (selection-batch-test--with-buffer ""
     (let ((snapshot (selection-batch-test--snapshot

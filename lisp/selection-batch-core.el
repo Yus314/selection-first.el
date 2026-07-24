@@ -710,8 +710,8 @@ Prefer OLD-PRIMARY, then the next retained logical selection, then previous."
   "Purely normalize SNAPSHOT according to OVERLAP-POLICY.
 POLICY is `reject' (the default), `merge', or `merge-contiguous'.  `merge'
 combines overlap only; `merge-contiguous' also combines adjacency.  Exact
-endpoint duplicates are always removed.  Return a `selection-batch-normalization'
-containing a fresh snapshot and diagnostics."
+endpoint duplicates are always removed.  Return a
+`selection-batch-normalization' containing a fresh snapshot and diagnostics."
   (selection-batch--validate-snapshot snapshot)
   (setq overlap-policy (or overlap-policy 'reject))
   (unless (memq overlap-policy '(reject merge merge-contiguous))
@@ -1160,23 +1160,26 @@ otherwise select from the old directed cursor to the boundary."
 (defun selection-batch-transform-whole-lines (snapshot include-newline)
   "Expand each SNAPSHOT selection to its cursor's whole logical line.
 Exclude the newline unless INCLUDE-NEWLINE is non-nil and one is accessible.
-Preserve each selection's ID and direction."
+Coalesce selections on the same line; their primary member supplies ID and
+direction, otherwise the first logical member does."
   (with-current-buffer (selection-batch-snapshot-buffer snapshot)
-    (selection-batch--map-transform
-     snapshot
-     (lambda (selection)
-       (save-excursion
-         (goto-char (selection-batch-snapshot-selection-cursor selection))
-         (let* ((beginning (line-beginning-position))
-                (content-end (line-end-position))
-                (end (if (and include-newline (< content-end (point-max)))
-                         (1+ content-end)
-                       content-end))
-                (forward (selection-batch-selection-forward-p selection)))
-           (selection-batch-snapshot-selection-create
-            :id (selection-batch-snapshot-selection-id selection)
-            :anchor (if forward beginning end)
-            :cursor (if forward end beginning))))))))
+    (selection-batch-normalize-snapshot
+     (selection-batch--map-transform
+      snapshot
+      (lambda (selection)
+        (save-excursion
+          (goto-char (selection-batch-snapshot-selection-cursor selection))
+          (let* ((beginning (line-beginning-position))
+                 (content-end (line-end-position))
+                 (end (if (and include-newline (< content-end (point-max)))
+                          (1+ content-end)
+                        content-end))
+                 (forward (selection-batch-selection-forward-p selection)))
+            (selection-batch-snapshot-selection-create
+             :id (selection-batch-snapshot-selection-id selection)
+             :anchor (if forward beginning end)
+             :cursor (if forward end beginning))))))
+     'merge)))
 
 (defun selection-batch-transform-whole-buffer (snapshot)
   "Select accessible buffer bounds as SNAPSHOT's directed primary only."
