@@ -41,12 +41,17 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `t` / `s` | move each cursor to previous / next logical line |
 | `D` / `N`, `T` / `S` | extend character / line selections |
 | `b` / `w` | previous / next word boundary |
+| `h` / `e`, `H` / `E` | select / extend to logical line beginning / end |
+| `v` / `V` | whole logical line excluding / including its newline |
+| `%` | accessible buffer |
 | `;` | reverse anchor and cursor |
+| `M-;` | collapse every selection to its unique directed cursor |
+| `,` / `M-,` | keep only / drop the primary selection |
 | `]` / `[` | rotate primary to next / previous ordered selection, with wrap |
 | `SPC n` / `SPC p` / `SPC a` | gather next / previous / all equal occurrences |
 | `g` | gather regexp matches throughout accessible text |
 | `l` | split selections into logical-line content selections |
-| `m` | merge overlaps only; adjacent selections remain distinct |
+| `m` / `M-m` | merge overlaps only / merge overlaps or adjacency |
 | `SPC k` / `SPC d` | keep / drop selections matching a regexp |
 | `p` / `r` | atomic delete / fixed replace |
 | `U` / `M-l` / `M-c` | uppercase / lowercase / capitalize selections atomically |
@@ -113,16 +118,13 @@ nix flake check path:.
 ```
 
 The command-golf task inventory and pinned Kakoune runner are documented in
-[`docs/command-golf.md`](docs/command-golf.md). At the Task 6 checkpoint the
-inventory contains 81 requirements: eight contracts are specified/executable
-(`next-character`, `previous-character`, `reverse-direction`,
-`regexp-accessible-buffer`, `split-multiline-lines`, `non-yanking-delete`,
-`uppercase`, and `lowercase`) and 73 remain provisional. The new normal-state
-keys are `g` (accessible-buffer regexp gather), `l` (logical-line split), `m`
-(overlap-only merge), `U`/`M-l`/`M-c` (upper/lower/capitalize). Implementing a
-key does not itself promote its command-golf requirement: `merge-overlapping`
-and `capitalize` remain provisional for the comparator reasons recorded in the
-corpus. Report mode executes and checks all eight contracts; strict mode is the
+[`docs/command-golf.md`](docs/command-golf.md). At the Task 8 checkpoint the
+inventory contains 81 requirements: 13 contracts are specified/executable and
+68 remain provisional. Task 8 honestly promotes only `whole-line-including-newline`,
+`whole-buffer`, `merge-contiguous`, `keep-primary`, and `drop-primary`; the
+other newly implemented primitives remain provisional until exact task-specific
+Kakoune fixtures and comparable observables are proved. Report mode executes and
+checks all 13 contracts; strict mode is the
 intentionally blocked release gate. This is not a parity claim. Neither mode
 loads personal Kakoune configuration.
 

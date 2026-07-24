@@ -1,4 +1,4 @@
-# Command-golf Task 6 product checkpoint
+# Command-golf Task 8 product checkpoint
 
 This harness maintains a finite inventory of required editing tasks. It does **not** claim Kakoune parity, and the inventory must not be confused with an executable corpus.
 
@@ -6,10 +6,23 @@ This harness maintains a finite inventory of required editing tasks. It does **n
 
 The current inventory has 81 named required tasks:
 
-- **8 specified and executable contracts**: `next-character`, `previous-character`, `reverse-direction`, `regexp-accessible-buffer`, `split-multiline-lines`, `non-yanking-delete`, `uppercase`, and `lowercase`;
-- **73 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
+- **13 specified and executable contracts**: the prior eight plus `whole-line-including-newline`, `whole-buffer`, `merge-contiguous`, `keep-primary`, and `drop-primary`;
+- **68 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
 
-Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the eight executable counts and separately reports `provisional_requirements: 73`.
+Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 13 executable counts and separately reports `provisional_requirements: 68`.
+
+Task 8 assigns `h`/`e` and `H`/`E` to line-bound selection/extension,
+`v`/`V` to whole lines without/with newline, `%` to accessible buffer,
+`M-;` to directed-cursor collapse, `m`/`M-m` to overlap-only/contiguous merge,
+and `,`/`M-,` to keep/drop primary. These are **dogfood candidates**, not a
+completed human DVP ergonomics decision. Existing Task 6 bindings did not move.
+
+Only five Task 8 requirements were promoted. The pinned executable reproduced
+`x`, `%`, `<a-_>`, `,`, and `<a-,>` against exact fixtures and raw descriptors;
+each is a one-command family and therefore attains a one-event lower bound.
+Line bounds, newline-excluding line selection, and cursor collapse remain
+provisional where representation/fixture observables are not yet an exact strict
+cross-editor contract. No evidence was inferred merely from documentation.
 
 Task 6 adds the normal-state keys `g` (accessible-buffer regexp gather), `l`
 (logical-line split), `m` (merge overlaps but not adjacency), and
@@ -62,7 +75,7 @@ Changing a specified event, fixture, or expected state therefore fails report mo
 
 Every observable is `strict`, `semantic`, or `ignored` with a reason. Kakoune frontend mode is currently ignored because it is not reliably extracted; output never presents a fabricated measured mode. The registered `directed-cursor-locations` pure oracle has direction-aware raw-state tests for both editor representations, including one-character, wider, BOF/EOL/EOF, backward, and Unicode character-offset examples. No current executable contract uses semantic equivalence. Until reliable raw semantic state (including primary identity) is exported by both runners, schema validation rejects every semantic corpus record rather than accepting an unexercised claim.
 
-JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Reports publish modifier and prefix diagnostics for both editors. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The eight executable records have zero positive deltas: two are -1 and six are 0. The release gate remains blocked by 73 provisional requirements.
+JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Reports publish modifier and prefix diagnostics for both editors. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 13 executable records have zero positive deltas: two are -1 and eleven are 0. The release gate remains blocked by 68 provisional requirements.
 
 ## Corpus maintenance
 
@@ -74,5 +87,5 @@ JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payload
 
 ## Key allocation checkpoint
 
-Task 6 allocated only the keys listed above. This checkpoint does not assign
-additional keys or reinterpret existing bindings.
+Task 8 allocated only the dogfood candidates listed above. Grammar-derived ERT
+proves exact key uniqueness and that no command sequence prefixes another.

@@ -113,6 +113,52 @@
               :registers (:typed-vector nil) :undo-restores-initial t)
             '(";") '("<a-;>") "1.1,1.2" "1.2,1.1")
            (selection-first-command-golf--task6-case
+            "whole-line-including-newline" 'A
+            "Expand a selection inside a logical line to include that line and its newline"
+            "aa\nbb\n" '(:ranges ((source 2 3)) :primary source :mode normal)
+            '(:buffer "aa\nbb\n" :selections ((1 4)) :selected-texts ("aa\n")
+              :direction (forward) :primary-index 0 :mode normal
+              :registers (:typed-vector nil) :undo-restores-initial t)
+            '("V") "One whole-line selection command is necessary and attained"
+            '("x") "1.2,1.2" "1.1,1.3"
+            "Pinned Kakoune x directly expands selections to full lines including end-of-lines")
+           (selection-first-command-golf--task6-case
+            "whole-buffer" 'A "Select the complete accessible buffer"
+            "abcdef\n" '(:ranges ((source 1 2)) :primary source :mode normal)
+            '(:buffer "abcdef\n" :selections ((1 8)) :selected-texts ("abcdef\n")
+              :direction (forward) :primary-index 0 :mode normal
+              :registers (:typed-vector nil) :undo-restores-initial t)
+            '("%") "One whole-buffer selection command is necessary and attained"
+            '("%") "1.1,1.1" "1.1,1.7"
+            "Pinned Kakoune percent directly selects the whole buffer")
+           (selection-first-command-golf--task6-case
+            "merge-contiguous" 'B "Merge two adjacent selections into one range"
+            "abcdef\n" '(:ranges ((a 1 3) (b 3 5)) :primary b :mode normal)
+            '(:buffer "abcdef\n" :selections ((1 5)) :selected-texts ("abcd")
+              :direction (forward) :primary-index 0 :mode normal
+              :registers (:typed-vector nil) :undo-restores-initial t)
+            '("M-m") "One explicit contiguous-merge command is necessary and attained"
+            '("<a-_>") "1.1,1.2 1.3,1.4" "1.1,1.4"
+            "Pinned Kakoune alt-underscore directly merges contiguous selections")
+           (selection-first-command-golf--task6-case
+            "keep-primary" 'B "Keep only the primary from two selections"
+            "abcdef\n" '(:ranges ((a 1 3) (b 4 6)) :primary a :mode normal)
+            '(:buffer "abcdef\n" :selections ((1 3)) :selected-texts ("ab")
+              :direction (forward) :primary-index 0 :mode normal
+              :registers (:typed-vector nil) :undo-restores-initial t)
+            '(",") "One primary-filter command is necessary and attained"
+            '(",") "1.1,1.2 1.4,1.5" "1.1,1.2"
+            "Pinned Kakoune comma directly clears selections except the main one")
+           (selection-first-command-golf--task6-case
+            "drop-primary" 'B "Drop the primary and retain its next logical successor"
+            "abcdef\n" '(:ranges ((a 1 3) (b 4 6)) :primary a :mode normal)
+            '(:buffer "abcdef\n" :selections ((4 6)) :selected-texts ("de")
+              :direction (forward) :primary-index 0 :mode normal
+              :registers (:typed-vector nil) :undo-restores-initial t)
+            '("M-,") "One primary-filter command is necessary and attained"
+            '("<a-,>") "1.1,1.2 1.4,1.5" "1.4,1.5"
+            "Pinned Kakoune alt-comma directly clears the main selection")
+           (selection-first-command-golf--task6-case
             "regexp-accessible-buffer" 'B
             "Replace an arbitrary current selection with every `foo` regexp match in accessible text"
             "foo xx foo\n" '(:ranges ((source 1 4)) :primary source :mode normal)
