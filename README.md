@@ -55,6 +55,8 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `g` | gather regexp matches throughout accessible text |
 | `l` | split selections into logical-line content selections |
 | `m` / `M-m` | merge overlaps only / merge overlaps or adjacency |
+| `M-s` / `M-S` | select regexp matches within / split by regexp within every selection |
+| `M-k` / `M-K` | keep / drop selections matching a regexp |
 | `SPC k` / `SPC d` | keep / drop selections matching a regexp |
 | `p` / `r` | atomic delete / fixed replace |
 | `U` / `M-l` / `M-c` | uppercase / lowercase / capitalize selections atomically |

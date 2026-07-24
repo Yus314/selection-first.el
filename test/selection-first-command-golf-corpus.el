@@ -225,6 +225,74 @@
               (mode ignored :reason "Kakoune frontend mode is not reliably extracted")
               (registers strict) (undo strict)))
            (selection-first-command-golf--task6-case
+            "regexp-inside-selections" 'B
+            "Replace each current selection independently with its `aa` regexp matches"
+            "aa,bb,aa\n" '(:ranges ((source 1 9)) :primary source :mode normal)
+            '(:buffer "aa,bb,aa\n" :selections ((1 3) (7 9))
+              :selected-texts ("aa" "aa") :direction (forward forward)
+              :primary-index 0 :mode normal :registers (:typed-vector nil)
+              :undo-restores-initial t)
+            '("M-s" "a" "a" "RET")
+            "One regexp-select event, two payload events, and confirmation are necessary and attained"
+            '("s" "a" "a" "<ret>") "1.1,1.8" "1.7,1.8 1.1,1.2"
+            "Pinned Kakoune s is the direct per-selection regexp-match family"
+            '((buffer strict) (selections strict) (selected-texts strict)
+              (direction strict)
+              (primary ignored :reason "Pinned Kakoune makes the final match main while selection-first explicitly inherits the source ID into the first match")
+              (mode ignored :reason "Kakoune frontend mode is not reliably extracted")
+              (registers strict) (undo strict)))
+           (selection-first-command-golf--task6-case
+            "split-by-regexp" 'B
+            "Split one current selection around comma regexp matches"
+            "aa,bb,aa\n" '(:ranges ((source 1 9)) :primary source :mode normal)
+            '(:buffer "aa,bb,aa\n" :selections ((1 3) (4 6) (7 9))
+              :selected-texts ("aa" "bb" "aa") :direction (forward forward forward)
+              :primary-index 0 :mode normal :registers (:typed-vector nil)
+              :undo-restores-initial t)
+            '("M-S" "," "RET")
+            "One regexp-split event, one payload event, and confirmation are necessary and attained"
+            '("S" "," "<ret>") "1.1,1.8" "1.7,1.8 1.1,1.2 1.4,1.5"
+            "Pinned Kakoune S is the direct per-selection regexp-split family"
+            '((buffer strict) (selections strict) (selected-texts strict)
+              (direction strict)
+              (primary ignored :reason "Pinned Kakoune makes the final piece main while selection-first explicitly inherits the source ID into the first piece")
+              (mode ignored :reason "Kakoune frontend mode is not reliably extracted")
+              (registers strict) (undo strict)))
+           (selection-first-command-golf--task6-case
+            "keep-regexp" 'B "Keep only current selections whose complete text is `aa`"
+            "aa,bb,aa\n" '(:ranges ((a 1 3) (b 4 6) (c 7 9)) :primary a :mode normal)
+            '(:buffer "aa,bb,aa\n" :selections ((1 3) (7 9))
+              :selected-texts ("aa" "aa") :direction (forward forward)
+              :primary-index 0 :mode normal :registers (:typed-vector nil)
+              :undo-restores-initial t)
+            '("M-k" "a" "a" "RET")
+            "One keep event, two payload events, and confirmation are necessary and attained"
+            '("<a-k>" "a" "a" "<ret>")
+            "1.1,1.2 1.4,1.5 1.7,1.8" "1.7,1.8 1.1,1.2"
+            "Pinned Kakoune alt-k is the direct regexp keep family"
+            '((buffer strict) (selections strict) (selected-texts strict)
+              (direction strict)
+              (primary ignored :reason "Pinned Kakoune fixture import makes the final selection main while selection-first preserves the declared first primary")
+              (mode ignored :reason "Kakoune frontend mode is not reliably extracted")
+              (registers strict) (undo strict)))
+           (selection-first-command-golf--task6-case
+            "drop-regexp" 'B "Drop current selections whose complete text is `bb`"
+            "aa,bb,aa\n" '(:ranges ((a 1 3) (b 4 6) (c 7 9)) :primary a :mode normal)
+            '(:buffer "aa,bb,aa\n" :selections ((1 3) (7 9))
+              :selected-texts ("aa" "aa") :direction (forward forward)
+              :primary-index 0 :mode normal :registers (:typed-vector nil)
+              :undo-restores-initial t)
+            '("M-K" "b" "b" "RET")
+            "One drop event, two payload events, and confirmation are necessary and attained"
+            '("<a-K>" "b" "b" "<ret>")
+            "1.1,1.2 1.4,1.5 1.7,1.8" "1.7,1.8 1.1,1.2"
+            "Pinned Kakoune alt-K is the direct regexp drop family"
+            '((buffer strict) (selections strict) (selected-texts strict)
+              (direction strict)
+              (primary ignored :reason "Pinned Kakoune fixture import makes the final selection main while selection-first preserves the declared first primary")
+              (mode ignored :reason "Kakoune frontend mode is not reliably extracted")
+              (registers strict) (undo strict)))
+           (selection-first-command-golf--task6-case
             "split-multiline-lines" 'B
             "Split one multiline selection into non-newline logical-line content selections"
             "aa\nbb\ncc\n" '(:ranges ((source 1 9)) :primary source :mode normal)

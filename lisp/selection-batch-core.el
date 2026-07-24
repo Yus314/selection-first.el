@@ -675,7 +675,7 @@ Adjacency and empty selections are not overlaps."
 
 (defun selection-batch--choose-primary (old-selections new-selections old-primary)
   "Choose a deterministic primary after filtering OLD-SELECTIONS.
-Prefer OLD-PRIMARY, then the next retained logical selection, then previous."
+Prefer OLD-PRIMARY, then its next retained logical successor with wrap."
   (if (selection-batch--selection-by-id new-selections old-primary)
       old-primary
     (let* ((old (append old-selections nil))
@@ -684,15 +684,15 @@ Prefer OLD-PRIMARY, then the next retained logical selection, then previous."
                                   :test #'equal))
            (new-ids (mapcar #'selection-batch-snapshot-selection-id
                             (append new-selections nil)))
-           next previous)
+           next wrapped)
       (when position
         (cl-loop for selection in (nthcdr (1+ position) old)
                  when (member (selection-batch-snapshot-selection-id selection) new-ids)
                  do (setq next (selection-batch-snapshot-selection-id selection)) and return nil)
-        (cl-loop for selection in (reverse (cl-subseq old 0 position))
+        (cl-loop for selection in (cl-subseq old 0 position)
                  when (member (selection-batch-snapshot-selection-id selection) new-ids)
-                 do (setq previous (selection-batch-snapshot-selection-id selection)) and return nil))
-      (or next previous
+                 do (setq wrapped (selection-batch-snapshot-selection-id selection)) and return nil))
+      (or next wrapped
           (and (> (length new-selections) 0)
                (selection-batch-snapshot-selection-id (aref new-selections 0)))))))
 
@@ -966,23 +966,165 @@ The final line is included even when it has no terminating newline."
     (buffer-substring-no-properties (selection-batch-selection-beginning selection)
                                     (selection-batch-selection-end selection))))
 
+(defun selection-batch--validate-transform-regexp (snapshot regexp)
+  "Validate readable SNAPSHOT context and nonempty Emacs REGEXP."
+  (selection-batch--assert-readable-snapshot-context snapshot)
+  (unless (stringp regexp)
+    (signal 'wrong-type-argument (list 'stringp regexp)))
+  (when (string-empty-p regexp)
+    (user-error "Selection regexp cannot be empty"))
+  ;; Compile now, before constructing any output.  Preserve `invalid-regexp'.
+  (string-match-p regexp "")
+  regexp)
+
+(defun selection-batch--regexp-derived-id (original output serial)
+  "Return a collision-free regexp ID and next SERIAL.
+ORIGINAL and OUTPUT are selection vectors/lists whose IDs are reserved."
+  (let (id)
+    (while
+        (progn
+          (setq id (format "regexp-%d" serial)
+                serial (1+ serial))
+          (or (selection-batch--selection-by-id original id)
+              (selection-batch--selection-by-id (vconcat output) id))))
+    (cons id serial)))
+
+(defun selection-batch--regexp-piece (source id beginning end)
+  "Create SOURCE-directed ID piece over half-open BEGINNING..END."
+  (selection-batch-snapshot-selection-create
+   :id id
+   :anchor (if (selection-batch-selection-forward-p source) beginning end)
+   :cursor (if (selection-batch-selection-forward-p source) end beginning)))
+
+(defun selection-batch--regexp-result (snapshot output)
+  "Build and collision-check one immutable SNAPSHOT candidate from OUTPUT."
+  (unless output (user-error "Regexp transform produced no selections"))
+  (let* ((candidate (selection-batch--filtered-snapshot snapshot output))
+         (normalization (selection-batch-normalize candidate 'reject)))
+    (when (plist-get (selection-batch-normalization-diagnostics normalization)
+                     :duplicate-ids)
+      (user-error "Regexp output contains colliding selections"))
+    (selection-batch-normalization-snapshot normalization)))
+
+(defun selection-batch-transform-select-regexp (snapshot regexp)
+  "Replace each SNAPSHOT source with its Emacs REGEXP matches.
+Matches use half-open bounds, retain source direction, and are ordered first by
+source and then by match position.  A source's first match inherits its ID; the
+first generated match of the primary source inherits primary status.  Sources
+without matches disappear, with the ordinary next-then-wrap primary policy."
+  (selection-batch--validate-transform-regexp snapshot regexp)
+  (with-current-buffer (selection-batch-snapshot-buffer snapshot)
+    (let ((original (selection-batch-snapshot-selections snapshot))
+          output (serial 0))
+      (dolist (source (append original nil))
+        (let ((beginning (selection-batch-selection-beginning source))
+              (end (selection-batch-selection-end source))
+              (piece-index 0)
+              done)
+          (save-excursion
+            (goto-char beginning)
+            (while (and (not done) (<= (point) end)
+                        (re-search-forward regexp end t))
+              (let* ((match-beginning (match-beginning 0))
+                     (match-end (match-end 0))
+                     (id
+                      (if (= piece-index 0)
+                          (selection-batch-snapshot-selection-id source)
+                        (let ((allocated
+                               (selection-batch--regexp-derived-id
+                                original output serial)))
+                          (setq serial (cdr allocated))
+                          (car allocated)))))
+                (setq output
+                      (append output
+                              (list (selection-batch--regexp-piece
+                                     source id match-beginning match-end)))
+                      piece-index (1+ piece-index))
+                (when (and (= match-beginning match-end)
+                           (= (point) match-beginning))
+                  (if (< (point) end)
+                      (forward-char 1)
+                    (setq done t))))))))
+      (selection-batch--regexp-result snapshot output))))
+
+(defun selection-batch-transform-split-regexp (snapshot regexp)
+  "Split every SNAPSHOT source around nonempty Emacs REGEXP matches.
+Delimiters are excluded and empty leading, interior, and trailing pieces are
+not emitted.  A source with no delimiter remains unchanged, including an empty
+source.  Zero-width delimiters are rejected because they cannot consume a
+half-open separator.  Direction, deterministic ID allocation, and primary
+inheritance follow `selection-batch-transform-select-regexp'."
+  (selection-batch--validate-transform-regexp snapshot regexp)
+  (with-current-buffer (selection-batch-snapshot-buffer snapshot)
+    (let ((original (selection-batch-snapshot-selections snapshot))
+          output (serial 0))
+      (dolist (source (append original nil))
+        (let ((beginning (selection-batch-selection-beginning source))
+              (end (selection-batch-selection-end source))
+              (cursor (selection-batch-selection-beginning source))
+              (piece-index 0)
+              matched)
+          (save-excursion
+            (goto-char beginning)
+            (while (re-search-forward regexp end t)
+              (let ((match-beginning (match-beginning 0))
+                    (match-end (match-end 0)))
+                (when (= match-beginning match-end)
+                  (user-error "Split regexp must not match zero width"))
+                (setq matched t)
+                (when (< cursor match-beginning)
+                  (let ((id
+                         (if (= piece-index 0)
+                             (selection-batch-snapshot-selection-id source)
+                           (let ((allocated
+                                  (selection-batch--regexp-derived-id
+                                   original output serial)))
+                             (setq serial (cdr allocated))
+                             (car allocated)))))
+                    (setq output
+                          (append output
+                                  (list (selection-batch--regexp-piece
+                                         source id cursor match-beginning)))
+                          piece-index (1+ piece-index))))
+                (setq cursor match-end))))
+          (when (or (< cursor end) (not matched))
+            (let ((id
+                   (if (= piece-index 0)
+                       (selection-batch-snapshot-selection-id source)
+                     (let ((allocated
+                            (selection-batch--regexp-derived-id
+                             original output serial)))
+                       (setq serial (cdr allocated))
+                       (car allocated)))))
+              (setq output
+                    (append output
+                            (list (selection-batch--regexp-piece
+                                   source id cursor end))))))))
+      (selection-batch--regexp-result snapshot output))))
+
 (defun selection-batch-transform-keep-regexp (snapshot regexp)
   "Keep SNAPSHOT selections whose text matches REGEXP."
-  (selection-batch--filtered-snapshot
-   snapshot
-   (cl-remove-if-not (lambda (selection)
-                       (string-match-p regexp
-                                       (selection-batch--selection-text snapshot selection)))
-                     (append (selection-batch--snapshot-selections snapshot) nil))))
+  (selection-batch--validate-transform-regexp snapshot regexp)
+  (with-current-buffer (selection-batch-snapshot-buffer snapshot)
+    (selection-batch--filtered-snapshot
+     snapshot
+     (cl-remove-if-not
+      (lambda (selection)
+        (string-match-p regexp
+                        (selection-batch--selection-text snapshot selection)))
+      (append (selection-batch--snapshot-selections snapshot) nil)))))
 
 (defun selection-batch-transform-drop-regexp (snapshot regexp)
   "Drop SNAPSHOT selections whose text matches REGEXP."
-  (selection-batch--filtered-snapshot
-   snapshot
-   (cl-remove-if (lambda (selection)
-                   (string-match-p regexp
-                                   (selection-batch--selection-text snapshot selection)))
-                 (append (selection-batch--snapshot-selections snapshot) nil))))
+  (selection-batch--validate-transform-regexp snapshot regexp)
+  (with-current-buffer (selection-batch-snapshot-buffer snapshot)
+    (selection-batch--filtered-snapshot
+     snapshot
+     (cl-remove-if
+      (lambda (selection)
+        (string-match-p regexp
+                        (selection-batch--selection-text snapshot selection)))
+      (append (selection-batch--snapshot-selections snapshot) nil)))))
 
 (defun selection-batch-transform-add-same (snapshot direction)
   "Add one unselected same-text occurrence to SNAPSHOT in DIRECTION.

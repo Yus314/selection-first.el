@@ -880,17 +880,53 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
   (selection-first--execute-find-recipe
    (copy-tree selection-first--last-find-recipe)))
 
-(defun selection-first-keep-regexp (regexp)
-  "Keep selections whose text matches REGEXP."
-  (interactive (list (selection-first--read-regexp "Keep selections matching: ")))
-  (selection-first--apply-transform
-   #'selection-batch-transform-keep-regexp regexp))
+(defun selection-first--regexp-transform (transform regexp prompt)
+  "Prompt safely when needed, then apply TRANSFORM with REGEXP atomically.
+PROMPT is used only when REGEXP is nil.  The complete immutable candidate is
+computed from the pre-prompt SelectionSet and installed once after proving that
+set still owns the buffer unchanged."
+  (let* ((limit (selection-first--valid-history-limit))
+         (before (selection-first-current-snapshot))
+         (committed (or regexp (selection-first--read-regexp prompt))))
+    (selection-first--assert-current-snapshot-context before)
+    (let* ((candidate (funcall transform before committed))
+           (after
+            (selection-first--apply-transform-raw
+             (lambda (current)
+               (unless (selection-first--snapshot-semantic-equal-p before current)
+                 (user-error "Selection set changed while prompting for regexp"))
+               candidate)
+             nil)))
+      (selection-first--record-selection-transition before after limit)
+      after)))
 
-(defun selection-first-drop-regexp (regexp)
+(defun selection-first-select-regexp (&optional regexp)
+  "Replace every selection with its REGEXP matches independently."
+  (interactive)
+  (selection-first--regexp-transform
+   #'selection-batch-transform-select-regexp regexp
+   "Select regexp matches inside selections: "))
+
+(defun selection-first-split-regexp (&optional regexp)
+  "Split every selection around REGEXP matches independently."
+  (interactive)
+  (selection-first--regexp-transform
+   #'selection-batch-transform-split-regexp regexp
+   "Split selections by regexp: "))
+
+(defun selection-first-keep-regexp (&optional regexp)
+  "Keep selections whose text matches REGEXP."
+  (interactive)
+  (selection-first--regexp-transform
+   #'selection-batch-transform-keep-regexp regexp
+   "Keep selections matching: "))
+
+(defun selection-first-drop-regexp (&optional regexp)
   "Drop selections whose text matches REGEXP."
-  (interactive (list (selection-first--read-regexp "Drop selections matching: ")))
-  (selection-first--apply-transform
-   #'selection-batch-transform-drop-regexp regexp))
+  (interactive)
+  (selection-first--regexp-transform
+   #'selection-batch-transform-drop-regexp regexp
+   "Drop selections matching: "))
 
 (defun selection-first-insert-before-all (string)
   "Insert fixed STRING before every current selection atomically."
@@ -1326,6 +1362,12 @@ invoke or replay `self-insert-command'."
     ("SPC n" selection-first-gather-same-next "Gather" "Add next equal occurrence")
     ("SPC p" selection-first-gather-same-previous "Gather" "Add previous equal occurrence")
     ("SPC a" selection-first-gather-same-all "Gather" "Gather all equal selections")
+    ("M-s" selection-first-select-regexp "Refine" "Select regexp matches inside each selection")
+    ("M-S" selection-first-split-regexp "Refine" "Split each selection around regexp matches")
+    ("M-k" selection-first-keep-regexp "Refine" "Keep selections matching regexp")
+    ("M-K" selection-first-drop-regexp "Refine" "Drop selections matching regexp")
+    ("SPC s" selection-first-select-regexp "Refine" "Select regexp matches inside each selection")
+    ("SPC S" selection-first-split-regexp "Refine" "Split each selection around regexp matches")
     ("SPC k" selection-first-keep-regexp "Refine" "Keep selections matching regexp")
     ("SPC d" selection-first-drop-regexp "Refine" "Drop selections matching regexp")
     ("SPC u" selection-first-selection-undo "History" "Undo selection-only transformation")

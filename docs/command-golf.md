@@ -1,4 +1,4 @@
-# Command-golf Task 9 product checkpoint
+# Command-golf Task 10 product checkpoint
 
 This harness maintains a finite inventory of required editing tasks. It does **not** claim Kakoune parity, and the inventory must not be confused with an executable corpus.
 
@@ -6,10 +6,35 @@ This harness maintains a finite inventory of required editing tasks. It does **n
 
 The current inventory has 82 named required tasks:
 
-- **18 specified and executable contracts**: the prior thirteen plus forward/backward find, forward/backward till, and repeat-find;
-- **64 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
+- **22 specified and executable contracts**: the prior eighteen plus per-selection regexp select/split and regexp keep/drop;
+- **60 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
 
-Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 18 executable counts and separately reports `provisional_requirements: 64`.
+Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 22 executable counts and separately reports `provisional_requirements: 60`.
+
+Task 10 adds the unbound modified events `M-s`/`M-S` for per-selection regexp
+select/split and `M-k`/`M-K` for regexp keep/drop; the existing `SPC` refinement
+bindings remain aliases and no earlier binding moved. All four commands retain
+the original set through their safe prompt, compute one immutable candidate,
+and install once. Select accepts progressing zero-width matches as empty carets;
+split rejects a zero-width delimiter, and all four reject empty/invalid regexps,
+stale context, output collision, and no-output results before history mutation.
+
+The four promoted Task 10 fixtures ran against the exact pinned binary:
+
+| Contract | selection-first | Kakoune | Delta |
+|---|---:|---:|---:|
+| `regexp-inside-selections` | `M-s a a RET` (4) | `s a a <ret>` (4) | 0 |
+| `split-by-regexp` | `M-S , RET` (3) | `S , <ret>` (3) | 0 |
+| `keep-regexp` | `M-k a a RET` (4) | `<a-k> a a <ret>` (4) | 0 |
+| `drop-regexp` | `M-K b b RET` (4) | `<a-K> b b <ret>` (4) | 0 |
+
+These are direct command families, so one command event plus literal regexp
+payload and confirmation is a lower bound attained by both editors. Pinned
+execution reproduced exact bytes and raw selection descriptors. Primary is
+explicitly ignored in these fixtures because pinned Kakoune's descriptor import
+and generated-piece policy make the last result main, while selection-first's
+documented contract inherits the source ID into its first deterministic output.
+That difference is reported, not presented as strict primary parity.
 
 Task 9 assigns the dogfood candidates `f`/`F` and `M-f`/`M-F` to inclusive
 forward/backward find move/extend, `C-f`/`C-S-f` and `C-M-f`/`C-M-S-f` to exclusive
@@ -99,7 +124,7 @@ Changing a specified event, fixture, or expected state therefore fails report mo
 
 Every observable is `strict`, `semantic`, or `ignored` with a reason. Kakoune frontend mode is currently ignored because it is not reliably extracted; output never presents a fabricated measured mode. The registered `directed-cursor-locations` pure oracle has direction-aware raw-state tests for both editor representations, including one-character, wider, BOF/EOL/EOF, backward, and Unicode character-offset examples. No current executable contract uses semantic equivalence. Until reliable raw semantic state (including primary identity) is exported by both runners, schema validation rejects every semantic corpus record rather than accepting an unexercised claim.
 
-JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Reports publish modifier and prefix diagnostics for both editors. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 18 executable records have zero positive deltas: two are -1 and sixteen are 0. The release gate remains blocked by 64 provisional requirements.
+JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Reports publish modifier and prefix diagnostics for both editors. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 22 executable records have zero positive deltas: two are -1 and twenty are 0. The release gate remains blocked by 60 provisional requirements.
 
 ## Corpus maintenance
 

@@ -145,17 +145,26 @@
                      (selection-batch-test--triples
                       (selection-batch-current-snapshot)))))))
 
-(ert-deftest selection-batch-filter-primary-inherits-next-then-previous ()
+(ert-deftest selection-batch-filter-primary-inherits-next-then-wrap ()
   (selection-batch-test--with-buffer "abcdef"
     (let* ((snapshot (selection-batch-test--snapshot
                       (current-buffer) '((a 1 2) (b 2 3) (c 3 4)) 'b))
            (next (selection-batch--filtered-snapshot
                   snapshot (list (aref (selection-batch-snapshot-selections snapshot) 0)
                                  (aref (selection-batch-snapshot-selections snapshot) 2))))
-           (previous (selection-batch--filtered-snapshot
-                      snapshot (list (aref (selection-batch-snapshot-selections snapshot) 0)))))
+           (wrapped (selection-batch--filtered-snapshot
+                     snapshot (list (aref (selection-batch-snapshot-selections snapshot) 0)))))
       (should (eq 'c (selection-batch-snapshot-primary-id next)))
-      (should (eq 'a (selection-batch-snapshot-primary-id previous))))))
+      (should (eq 'a (selection-batch-snapshot-primary-id wrapped))))))
+
+(ert-deftest selection-batch-filter-primary-successor-wraps-to-first-survivor ()
+  (selection-batch-test--with-buffer "abcdef"
+    (let* ((snapshot (selection-batch-test--snapshot
+                      (current-buffer) '((a 1 2) (b 2 3) (c 3 4)) 'c))
+           (selections (selection-batch-snapshot-selections snapshot))
+           (result (selection-batch--filtered-snapshot
+                    snapshot (list (aref selections 0) (aref selections 1)))))
+      (should (eq 'a (selection-batch-snapshot-primary-id result))))))
 
 (ert-deftest selection-batch-cleanup-collapse-and-cancel-policies ()
   (selection-batch-test--with-buffer "abcdef"
@@ -372,6 +381,105 @@
       (should (equal '((b 1 7))
                      (selection-batch-test--triples
                       (selection-batch-transform-merge overlap)))))))
+
+(ert-deftest selection-batch-transform-select-regexp-is-per-source-directed-and-primary ()
+  (selection-batch-test--with-buffer "α1,β2\nx3;y4"
+    (let* ((source (selection-batch-test--snapshot
+                    (current-buffer) '((a 6 1) (b 7 12)) 'b))
+           (result (selection-batch-transform-select-regexp
+                    source "[[:alpha:]]")))
+      (should (equal '((a 2 1) ("regexp-0" 5 4)
+                       (b 7 8) ("regexp-1" 10 11))
+                     (selection-batch-test--triples result)))
+      (should (eq 'b (selection-batch-snapshot-primary-id result)))
+      (should (equal '((a 6 1) (b 7 12))
+                     (selection-batch-test--triples source))))))
+
+(ert-deftest selection-batch-transform-select-regexp-zero-width-and-partial-no-match ()
+  (selection-batch-test--with-buffer "one , two"
+    (let* ((source (selection-batch-test--snapshot
+                    (current-buffer) '((a 1 4) (b 5 6) (c 7 10)) 'b))
+           (result (selection-batch-transform-select-regexp source "\\_<")))
+      (should (equal '((a 1 1) (c 7 7))
+                     (selection-batch-test--triples result)))
+      (should (eq 'c (selection-batch-snapshot-primary-id result))))
+    (should-error
+     (selection-batch-transform-select-regexp
+      (selection-batch-test--snapshot (current-buffer) '((a 5 6)) 'a) "z+")
+     :type 'user-error)))
+
+(ert-deftest selection-batch-transform-split-regexp-half-open-pieces ()
+  (selection-batch-test--with-buffer "aa,bb;cc|dd"
+    (let* ((source (selection-batch-test--snapshot
+                    (current-buffer) '((a 9 1) (b 10 12)) 'a))
+           (result (selection-batch-transform-split-regexp source "[,;]")))
+      (should (equal '((a 3 1) ("regexp-0" 6 4)
+                       ("regexp-1" 9 7) (b 10 12))
+                     (selection-batch-test--triples result)))
+      (should (eq 'a (selection-batch-snapshot-primary-id result))))
+    (should (equal '((a 1 3))
+                   (selection-batch-test--triples
+                    (selection-batch-transform-split-regexp
+                     (selection-batch-test--snapshot
+                      (current-buffer) '((a 1 4)) 'a) ","))))
+    (should (equal '((a 4 6))
+                   (selection-batch-test--triples
+                    (selection-batch-transform-split-regexp
+                     (selection-batch-test--snapshot
+                      (current-buffer) '((a 3 6)) 'a) ","))))
+    (should (equal '((a 10 12) (b 12 12))
+                   (selection-batch-test--triples
+                    (selection-batch-transform-split-regexp
+                     (selection-batch-test--snapshot
+                      (current-buffer) '((a 10 12) (b 12 12)) 'b) ","))))))
+
+(ert-deftest selection-batch-regexp-transforms-reject-bad-patterns-and-collisions ()
+  (selection-batch-test--with-buffer "aa,aa"
+    (let ((source (selection-batch-test--snapshot
+                   (current-buffer) '((a 1 3) (b 4 6)) 'a)))
+      (dolist (transform '(selection-batch-transform-select-regexp
+                           selection-batch-transform-split-regexp
+                           selection-batch-transform-keep-regexp
+                           selection-batch-transform-drop-regexp))
+        (should-error (funcall transform source "") :type 'user-error)
+        (should-error (funcall transform source "[") :type 'invalid-regexp))
+      (should-error (selection-batch-transform-split-regexp source "\\_<")
+                    :type 'user-error))
+    (let ((overlap (selection-batch-test--snapshot
+                    (current-buffer) '((a 1 6) (b 1 3)) 'a)))
+      (should-error (selection-batch-transform-select-regexp overlap "aa")
+                    :type 'user-error))))
+
+(ert-deftest selection-batch-regexp-filter-uses-snapshot-buffer-environment ()
+  (let ((owner (generate-new-buffer " *selection-batch-regexp-owner*")))
+    (unwind-protect
+        (let (snapshot)
+          (with-current-buffer owner
+            (insert "AA")
+            (setq-local case-fold-search nil)
+            (setq snapshot
+                  (selection-batch-test--snapshot owner '((a 1 3)) 'a)))
+          (with-temp-buffer
+            (setq-local case-fold-search t)
+            (should-error
+             (selection-batch-transform-keep-regexp snapshot "aa")
+             :type 'user-error)
+            (should (equal '((a 1 3))
+                           (selection-batch-test--triples
+                            (selection-batch-transform-drop-regexp
+                             snapshot "aa"))))))
+      (kill-buffer owner))))
+
+(ert-deftest selection-batch-regexp-transforms-reject-stale-context ()
+  (selection-batch-test--with-buffer "aa,bb"
+    (let ((stale (selection-batch-test--snapshot
+                  (current-buffer) '((a 1 3) (b 4 6)) 'a)))
+      (insert "!")
+      (dolist (transform '(selection-batch-transform-select-regexp
+                           selection-batch-transform-split-regexp
+                           selection-batch-transform-keep-regexp
+                           selection-batch-transform-drop-regexp))
+        (should-error (funcall transform stale "a") :type 'user-error)))))
 
 (ert-deftest selection-batch-transform-split-lines ()
   (selection-batch-test--with-buffer "aa\nbb\ncc"
