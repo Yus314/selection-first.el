@@ -351,9 +351,10 @@ are deliberately unsupported rather than acquiring universal semantics."
     (user-error "Selection count must be a positive integer"))
   count)
 
-(defun selection-first--char-motion (snapshot direction extend count)
+(defun selection-first--char-motion (snapshot direction extend &optional count)
   "Move every SNAPSHOT selection by COUNT chars in DIRECTION.
 When EXTEND is non-nil retain each anchor; otherwise select the adjacent char."
+  (setq count (selection-first--normalize-count count))
   (with-current-buffer (selection-batch-snapshot-buffer snapshot)
     (selection-first--map-selections
      snapshot
