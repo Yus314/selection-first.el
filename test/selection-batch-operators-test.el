@@ -482,5 +482,178 @@
     (selection-batch-repeat)
     (should (equal "X Y" (buffer-string)))))
 
+(ert-deftest selection-batch-task13-character-and-case-plans-are-unicode-aware ()
+  (selection-batch-operators-test--with-session
+      "a日 Bz" '((a 1 3) (b 4 6)) 'b
+    (selection-batch-swap-case)
+    (should (equal "A日 bZ" (buffer-string)))
+    (selection-batch-replace-characters ?λ)
+    (should (equal "λλ λλ" (buffer-string)))
+    (should (equal '((a 1 3) (b 4 6))
+                   (selection-batch-operators-test--ranges)))))
+
+(ert-deftest selection-batch-task13-paste-adjacent-broadcast-and-pairwise ()
+  (selection-batch-operators-test--with-session
+      "aa bb" '((a 1 3) (b 4 6)) 'a
+    (setq selection-batch-register
+          (selection-batch-text-vector-create
+           :values ["X" "Y"] :primary-index 0 :metadata nil))
+    (selection-batch-paste-before)
+    (should (equal "Xaa Ybb" (buffer-string)))
+    (should (equal '((a 1 2) (b 5 6))
+                   (selection-batch-operators-test--ranges)))))
+
+(ert-deftest selection-batch-task13-line-plans-use-original-coordinates ()
+  (dolist (case '((selection-batch-insert-line-beginning "X" "X  a\nX  b\n")
+                  (selection-batch-insert-line-end "!" "  a!\n  b!\n")
+                  (selection-batch-open-line-above "\n  a\n\n  b\n")
+                  (selection-batch-open-line-below "  a\n\n  b\n\n")))
+    (selection-batch-operators-test--with-session
+        "  a\n  b\n" '((a 3 4) (b 7 8)) 'b
+      (if (= (length case) 3)
+          (funcall (car case) (cadr case))
+        (funcall (car case)))
+      (should (equal (car (last case)) (buffer-string))))))
+
+(ert-deftest selection-batch-task13-trim-join-indent-and-unindent ()
+  (selection-batch-operators-test--with-session
+      "  a \n  b  " '((a 1 5) (b 6 11)) 'a
+    (selection-batch-trim-whitespace)
+    (should (equal "a\nb" (buffer-string))))
+  (selection-batch-operators-test--with-session
+      "a\n  b\n" '((a 1 6)) 'a
+    (selection-batch-join-lines)
+    (should (equal "a b\n" (buffer-string))))
+  (selection-batch-operators-test--with-session
+      "a\n  b\n" '((a 1 2) (b 3 5)) 'b
+    (selection-batch-indent-lines "  ")
+    (should (equal "  a\n    b\n" (buffer-string)))
+    (selection-batch-unindent-lines 2)
+    (should (equal "a\n  b\n" (buffer-string)))))
+
+(ert-deftest selection-batch-task13-line-plans-dedupe-logical-lines-purely ()
+  (with-temp-buffer
+    (insert "aa\nbb\ncc")
+    (let* ((source (selection-batch-operators-test--snapshot
+                    (current-buffer)
+                    '((first 1 2) (primary 3 2) (middle 4 6) (last 7 9))
+                    'primary))
+           (planners
+            (list
+             (lambda () (selection-batch--plan-line-insert
+                         source "X" nil 'insert-line-beginning))
+             (lambda () (selection-batch--plan-line-insert
+                         source "!" t 'insert-line-end))
+             (lambda () (selection-batch--plan-open-line source nil))
+             (lambda () (selection-batch--plan-open-line source t))
+             (lambda () (selection-batch--plan-line-transform
+                         source 'indent-lines
+                         (lambda (text) (concat ">" text)) '(">"))))))
+      (dolist (planner planners)
+        (let* ((one (funcall planner))
+               (two (funcall planner))
+               (result (selection-batch-plan-result-policy one))
+               (selections (append
+                            (selection-batch-snapshot-selections result) nil)))
+          (should (equal one two))
+          (should (= 3 (length (selection-batch-plan-edits one))))
+          (should (equal '(primary middle last)
+                         (mapcar #'selection-batch-snapshot-selection-id
+                                 selections)))
+          (should (eq 'primary
+                      (selection-batch-snapshot-primary-id result)))
+          (should-not (selection-batch-selection-forward-p (car selections)))
+          (should (cl-every #'selection-batch-selection-forward-p
+                            (cdr selections))))))))
+
+(ert-deftest selection-batch-task13-line-commands-dedupe-and-repeat-once-per-line ()
+  (dolist (case '((selection-batch-insert-line-beginning "X"
+                   "Xaa\nXbb\nXcc" "XXaa\nXXbb\nXXcc")
+                  (selection-batch-insert-line-end "!"
+                   "aa!\nbb!\ncc!" "aa!!\nbb!!\ncc!!")
+                  (selection-batch-open-line-above nil
+                   "\naa\n\nbb\n\ncc" "\n\naa\n\n\nbb\n\n\ncc")
+                  (selection-batch-open-line-below nil
+                   "aa\n\nbb\n\ncc\n" "aa\n\n\nbb\n\n\ncc\n\n")
+                  (selection-batch-indent-lines ">"
+                   ">aa\n>bb\n>cc" ">>aa\n>>bb\n>>cc")))
+    (pcase-let ((`(,command ,argument ,once ,twice) case))
+      (selection-batch-operators-test--with-session
+          "aa\nbb\ncc" '((first 1 2) (primary 3 2) (middle 4 6) (last 7 9))
+          'primary
+        (if argument (funcall command argument) (funcall command))
+        (should (equal once (buffer-string)))
+        (should (= 3 (selection-batch-count)))
+        (should (equal '(primary middle last)
+                       (mapcar #'car (selection-batch-operators-test--ranges))))
+        (should (eq 'primary
+                    (selection-batch-snapshot-primary-id
+                     (selection-batch-current-snapshot))))
+        (should-not (selection-batch-selection-forward-p
+                     (aref (selection-batch-snapshot-selections
+                            (selection-batch-current-snapshot)) 0)))
+        (selection-batch-repeat)
+        (should (equal twice (buffer-string)))
+        (should (= 3 (selection-batch-count)))))))
+
+(ert-deftest selection-batch-task13-open-below-distinguishes-final-empty-line ()
+  (selection-batch-operators-test--with-session "a\n" '((text 1 2) (empty 3 3)) 'empty
+    (selection-batch-open-line-below)
+    (should (equal "a\n\n\n" (buffer-string)))
+    (should (= 2 (selection-batch-count)))
+    (should (equal '(text empty)
+                   (mapcar #'car (selection-batch-operators-test--ranges))))
+    (should (eq 'empty
+                (selection-batch-snapshot-primary-id
+                 (selection-batch-current-snapshot))))))
+
+(ert-deftest selection-batch-task13-line-dedupe-honors-narrowing-and-eof ()
+  (with-temp-buffer
+    (buffer-enable-undo)
+    (insert "OUT\naa\nbb\nTAIL")
+    (narrow-to-region 5 10)
+    (unwind-protect
+        (progn
+          (selection-batch-install-snapshot
+           (selection-batch-operators-test--snapshot
+            (current-buffer) '((a 5 6) (duplicate 7 6) (eof 8 10)) 'duplicate))
+          (selection-batch-open-line-below)
+          (widen)
+          (should (equal "OUT\naa\n\nbb\n\nTAIL" (buffer-string)))
+          (should (= 2 (selection-batch-count)))
+          (should (eq 'duplicate
+                      (selection-batch-snapshot-primary-id
+                       (selection-batch-current-snapshot)))))
+      (when selection-batch--session
+        (ignore-errors (selection-batch--cleanup selection-batch--session nil t))))))
+
+(ert-deftest selection-batch-task13-yank-delete-updates-typed-vector-atomically ()
+  (selection-batch-operators-test--with-session
+      "aa bb" '((a 1 3) (b 4 6)) 'b
+    (selection-batch-yank-delete)
+    (should (equal " " (buffer-string)))
+    (should (equal ["aa" "bb"]
+                   (selection-batch-text-vector-values selection-batch-register)))
+    (should (= 1 (selection-batch-text-vector-primary-index
+                  selection-batch-register)))))
+
+(ert-deftest selection-batch-task13-late-failure-rolls-back-text-register-recipe-and-state ()
+  (selection-batch-operators-test--with-session
+      "aa bb" '((a 1 3) (b 4 6)) 'a
+    (setq selection-batch-register 'old selection-batch-last-recipe 'old-recipe)
+    (let ((before (selection-batch-current-snapshot)))
+      (cl-letf (((symbol-function 'selection-batch--commit-watched-globals)
+                 (lambda (&rest _) (error "late"))))
+        (should-error (selection-batch-yank-delete)))
+      (should (equal "aa bb" (buffer-string)))
+      (should (equal (selection-batch-snapshot-selections before)
+                     (selection-batch-snapshot-selections
+                      (selection-batch-current-snapshot))))
+      (should (eq (selection-batch-snapshot-primary-id before)
+                  (selection-batch-snapshot-primary-id
+                   (selection-batch-current-snapshot))))
+      (should (eq selection-batch-register 'old))
+      (should (eq selection-batch-last-recipe 'old-recipe)))))
+
 (provide 'selection-batch-operators-test)
 ;;; selection-batch-operators-test.el ends here

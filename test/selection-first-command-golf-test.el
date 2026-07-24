@@ -484,6 +484,10 @@ the canonical encoding, so diagnostics never disclose private fixture text."
             :check-empty-register t
             :check-undo (selection-first-command-golf--kakoune-check-undo-p case))))))
 
+(defun selection-first-command-golf--base64-utf8 (text)
+  "Return UTF-8 bytes of TEXT encoded as unbroken base64."
+  (base64-encode-string (encode-coding-string text 'utf-8 t) t))
+
 (defun selection-first-command-golf-write-kakoune-manifest (path)
   "Write executable Kakoune records to PATH as data-only JSON.
 No Lisp forms or shell fragments are serialized."
@@ -494,20 +498,22 @@ No Lisp forms or shell fragments are serialized."
         (let ((kak (plist-get case :kakoune)))
           (push `((id . ,(plist-get case :id))
                   (execution_digest . ,(selection-first-command-golf--kakoune-execution-digest case))
-                  (fixture_base64 . ,(base64-encode-string (plist-get case :fixture) t))
+                  (fixture_base64 . ,(selection-first-command-golf--base64-utf8
+                                      (plist-get case :fixture)))
                   (initial_selection . ,(plist-get kak :initial-selection))
                   (events . ,(vconcat (plist-get kak :events)))
-                  (expected_base64 . ,(base64-encode-string
-                                       (plist-get (plist-get case :expected) :buffer) t))
+                  (expected_base64 . ,(selection-first-command-golf--base64-utf8
+                                       (plist-get (plist-get case :expected) :buffer)))
                   (expected_selection_desc . ,(plist-get kak :expected-selection-desc))
                   (check_empty_register . t)
                   (check_undo . ,(selection-first-command-golf--kakoune-check-undo-p case)))
                 records))))
-    (with-temp-file path
-      (insert (json-serialize
-               `((schema . ,selection-first-command-golf-schema)
-                 (revision . ,selection-first-command-golf-kakoune-revision)
-                 (cases . ,(vconcat (nreverse records)))))))))
+    (let ((coding-system-for-write 'utf-8-unix))
+      (with-temp-file path
+        (insert (json-serialize
+                 `((schema . ,selection-first-command-golf-schema)
+                   (revision . ,selection-first-command-golf-kakoune-revision)
+                   (cases . ,(vconcat (nreverse records))))))))))
 
 (defun selection-first-command-golf--verified-kakoune-ids ()
   (let ((path (getenv "SELECTION_FIRST_KAKOUNE_RESULTS")) ids)

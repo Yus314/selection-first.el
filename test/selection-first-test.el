@@ -3526,5 +3526,119 @@
       (when (buffer-live-p buffer) (kill-buffer buffer)))
     (should (equal old observed))))
 
+(ert-deftest selection-first-task13-grammar-is-open-world-and-command-loop-dispatches ()
+  (dolist (binding '(("M-u" . selection-first-redo)
+                     ("~" . selection-first-swap-case)
+                     ("R" . selection-first-replace-characters)
+                     ("M-y" . selection-first-paste-before)
+                     ("Y" . selection-first-paste-after)
+                     ("M-i" . selection-first-insert-line-beginning)
+                     ("M-a" . selection-first-insert-line-end)
+                     ("O" . selection-first-open-line-above)
+                     ("o" . selection-first-open-line-below)
+                     ("_" . selection-first-trim-whitespace)
+                     ("J" . selection-first-join-lines)
+                     (">" . selection-first-indent-lines)
+                     ("<" . selection-first-unindent-lines)
+                     ("M-p" . selection-first-yank-delete)))
+    (should (eq (lookup-key selection-first-normal-map (kbd (car binding)))
+                (cdr binding))))
+  (let ((keys (mapcar #'car selection-first--grammar)))
+    (should (= (length keys) (length (delete-dups (copy-sequence keys))))))
+  (selection-first-test--with-buffer "aB 日c"
+    (selection-first-install-ranges '((a 1 3) (b 4 6)) 'b)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "~")))
+    (should (equal "Ab 日C" (buffer-string)))
+    (should (eq selection-first--state 'normal))))
+
+(ert-deftest selection-first-task13-repeat-and-one-undo-use-central-typed-recipe ()
+  (selection-first-test--with-buffer "ab cd ef"
+    (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
+    (selection-first-replace-characters ?λ)
+    (should (equal "λλ λλ ef" (buffer-string)))
+    (should (eq 'replace-characters
+                (selection-batch-recipe-operator
+                 selection-first--last-repeat-recipe)))
+    (selection-first-install-ranges '((c 7 9)) 'c)
+    (selection-first-repeat)
+    (should (equal "λλ λλ λλ" (buffer-string)))
+    (selection-first-undo)
+    (should (equal "λλ λλ ef" (buffer-string)))))
+
+(ert-deftest selection-first-task13-redo-unavailable-after-singleton-typing-is-normal ()
+  (selection-first-test--with-buffer "ab"
+    (setq buffer-undo-list nil)
+    (selection-first-test--select 1 2)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "i X")))
+    (let ((before (selection-first-current-snapshot))
+          (history (copy-tree selection-first--selection-history))
+          (selection-redo (copy-tree selection-first--selection-redo)))
+      (should selection-first--typing-episode)
+      (should (eq selection-first--state 'insert))
+      (undo-boundary)
+      (should-error (selection-first-redo) :type 'user-error)
+      (should (equal "aXb" (buffer-string)))
+      (should (eq selection-first--state 'normal))
+      (should selection-first--normal-active)
+      (should-not selection-first--typing-episode)
+      (should (equal history selection-first--selection-history))
+      (should (equal selection-redo selection-first--selection-redo))
+      (should (equal (selection-batch-snapshot-selections before)
+                     (selection-batch-snapshot-selections
+                      (selection-first-current-snapshot))))
+      (should (eq 'insert
+                  (selection-batch-recipe-operator
+                   selection-first--last-repeat-recipe)))
+      (selection-first-undo)
+      (should (equal "ab" (buffer-string))))))
+
+(ert-deftest selection-first-task13-redo-unavailable-after-batch-typing-is-normal ()
+  (selection-first-test--with-buffer "ab"
+    (setq buffer-undo-list nil)
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'b)
+    (selection-first-insert)
+    (selection-first-batch-insert-string "X")
+    (let ((before (selection-first-current-snapshot))
+          (history (copy-tree selection-first--selection-history))
+          (selection-redo (copy-tree selection-first--selection-redo)))
+      (should selection-first--typing-episode)
+      (should (eq selection-first--state 'batch-insert))
+      (undo-boundary)
+      (should-error (selection-first-redo) :type 'user-error)
+      (should (equal "XabX" (buffer-string)))
+      (should (eq selection-first--state 'normal))
+      (should selection-first--normal-active)
+      (should-not selection-first--typing-episode)
+      (should (selection-batch-active-p))
+      (should (equal history selection-first--selection-history))
+      (should (equal selection-redo selection-first--selection-redo))
+      (should (equal (selection-batch-snapshot-selections before)
+                     (selection-batch-snapshot-selections
+                      (selection-first-current-snapshot))))
+      (should (eq (selection-batch-snapshot-primary-id before)
+                  (selection-batch-snapshot-primary-id
+                   (selection-first-current-snapshot))))
+      (should (eq 'insert
+                  (selection-batch-recipe-operator
+                   selection-first--last-repeat-recipe)))
+      (selection-first-undo)
+      (should (equal "ab" (buffer-string))))))
+
+(ert-deftest selection-first-task13-text-redo-finalizes-state-and-restores-one-unit ()
+  (selection-first-test--with-buffer "ab"
+    (selection-first-test--select 1 3)
+    (selection-first-uppercase)
+    (should (equal "AB" (buffer-string)))
+    (selection-first-undo)
+    (should (equal "ab" (buffer-string)))
+    (selection-first-redo)
+    (should (equal "AB" (buffer-string)))
+    (should (eq selection-first--state 'normal))
+    (should-not (selection-batch-active-p))))
+
 (provide 'selection-first-test)
 ;;; selection-first-test.el ends here

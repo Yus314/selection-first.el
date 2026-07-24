@@ -1,4 +1,4 @@
-# Command-golf Task 12 product checkpoint
+# Command-golf Task 13 product checkpoint
 
 This harness maintains a finite inventory of required editing tasks. It does **not** claim Kakoune parity, and the inventory must not be confused with an executable corpus.
 
@@ -7,10 +7,36 @@ This harness maintains a finite inventory of required editing tasks. It does **n
 The current corpus has 84 required cases (82 named task requirements plus two
 measured count variants):
 
-- **26 specified and executable contracts**: the prior twenty-four plus typed insert and append repeat;
-- **58 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
+- **27 specified and executable contracts**: the prior twenty-six plus Unicode character replacement;
+- **57 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
 
-Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 26 executable counts and separately reports `provisional_requirements: 58`.
+Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 27 executable counts and separately reports `provisional_requirements: 57`.
+
+Task 13 adds immutable planners for swap case, character replacement, adjacent
+paste, line-edge insertion, open-line, trim, join, indentation, and typed-vector
+yank/delete.  Every plural edit is computed in original coordinates and committed
+by one `selection-batch-apply-plan` transaction.  Successful direct operators
+publish position-free fixed recipes through the central `.` contract; failed
+preflight, primitive, view, watcher, or frontend publication preserves the prior
+text, register, selections, history, and recipe.  Text redo is deliberately the
+native-history exception: it finalizes frontend ownership and calls Emacs 31's
+supported `undo-redo` boundary directly.  Wrapping it in an atomic change group
+would itself create fresh undo state and erase the redo candidate.
+
+The promoted Unicode replacement fixture is exact and executable in both pinned
+editors: selection-first `R λ` and Kakoune `r λ` each cost two events and produce
+the exact buffer `λλλ\n` (three lambda characters followed by one newline).
+Their selection representations differ: selection-first leaves the empty caret
+`(4,4)`, while pinned Kakoune reports the inclusive selection `1.1,1.3`.
+Selection shape and selected text are therefore explicitly ignored by this
+fixture's comparator; exact buffer bytes and the other declared observables are
+still compared.  One-event line/case operators have not
+been promoted merely from plausible key names: their raw pinned descriptors,
+register state, and shortest-known records remain provisional.  In particular,
+cross-editor undo remains strict for the promoted replacement fixture; where
+future Kakoune records group undo differently, that observable must be marked
+ignored with an exact fixture-specific reason while ERT continues to enforce one
+selection-first action per undo unit.
 
 Task 12 publishes position-free typed recipes only after an explicit Escape
 completion.  `C-g`, mode disable, buffer kill, and foreign-buffer handoff keep

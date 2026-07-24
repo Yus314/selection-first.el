@@ -354,6 +354,24 @@
             '("`") "1.1,1.5 1.7,1.10" "1.1,1.5 1.7,1.10"
             "At least one case operator event is required; backtick attains one")
            (selection-first-command-golf--task6-case
+            "replace-character" 'C
+            "Replace every character in one Unicode-bearing selection with one prompted character"
+            "a日b\n" '(:ranges ((source 1 4)) :primary source :mode normal)
+            '(:buffer "λλλ\n" :selections ((4 4)) :selected-texts ("")
+              :direction (forward) :primary-index 0 :mode normal
+              :registers (:typed-vector nil) :undo-restores-initial t)
+            '("R" "λ")
+            "One replace-character operator and one committed payload character are necessary and attained"
+            '("r" "λ") "1.1,1.5" "1.1,1.3"
+            "Pinned Kakoune r is the direct replace-each-selected-character family"
+            '((buffer strict)
+              (selections ignored :reason "Kakoune keeps an inclusive result selection while selection-first demotes its singleton set to an empty native caret")
+              (selected-texts ignored :reason "Inclusive-character and empty-caret representations differ after replacement")
+              (direction ignored :reason "Pinned Kakoune selection export does not encode forward direction independently")
+              (primary strict)
+              (mode ignored :reason "Kakoune frontend mode is not reliably extracted")
+              (registers strict) (undo strict)))
+           (selection-first-command-golf--task6-case
             "repeat-insert" 'C
             "Insert X before the directed character, then repeat that typed insertion"
             "ab\n" '(:ranges ((source 2 1)) :primary source :mode normal)

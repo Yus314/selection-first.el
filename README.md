@@ -58,11 +58,17 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `M-s` / `M-S` | select regexp matches within / split by regexp within every selection |
 | `M-k` / `M-K` | keep / drop selections matching a regexp |
 | `SPC k` / `SPC d` | keep / drop selections matching a regexp |
-| `p` / `r` | atomic delete / fixed replace |
-| `U` / `M-l` / `M-c` | uppercase / lowercase / capitalize selections atomically |
+| `p` / `M-p` | atomic non-yanking delete / typed-vector yank-and-delete |
+| `r` / `R` | fixed replacement / prompted per-character replacement |
+| `U` / `M-l` / `M-c` / `~` | uppercase / lowercase / capitalize / swap case atomically |
+| `x` / `y` | vector copy / replacing broadcast-or-pairwise paste |
+| `M-y` / `Y` | paste vector before / after selections without replacement |
+| `M-i` / `M-a` | fixed insertion at containing line beginnings / ends |
+| `O` / `o` | open empty lines above / below containing lines |
+| `_` / `J` | trim surrounding selected whitespace / join selected lines |
+| `<` / `>` | unindent / indent containing lines by two columns |
 | `c` | delete selections and enter interactive insertion |
 | `I` / `A` | fixed insertion before / after every selection |
-| `x` / `y` | vector copy / broadcast-or-pairwise paste |
 | `.` | repeat the last committed typed/fixed semantic recipe against the current selection set |
 | `SPC u` / `SPC U` | selection-only undo / redo |
 | `u` | one whole-buffer undo unit, then collapse |

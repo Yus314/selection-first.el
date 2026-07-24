@@ -1220,8 +1220,11 @@ set still owns the buffer unchanged."
        (or (eq (selection-batch-recipe-adapter-id recipe)
                'selection-first-typing)
            (memq (selection-batch-recipe-operator recipe)
-                 '(delete change replace uppercase lowercase capitalize
-                   insert-before insert-after paste)))))
+                 '(delete change replace uppercase lowercase capitalize swap-case
+                   replace-characters insert-before insert-after paste
+                   paste-before paste-after insert-line-beginning insert-line-end
+                   open-line-above open-line-below trim-whitespace join-lines
+                   indent-lines unindent-lines yank-delete)))))
 
 (defun selection-first-repeat ()
   "Repeat the last typed semantic recipe once against the current snapshot."
@@ -1246,6 +1249,105 @@ set still owns the buffer unchanged."
   "Paste the typed vector register over the current set."
   (interactive)
   (selection-first--call-batch-command #'selection-batch-paste t t))
+
+(defmacro selection-first--define-batch-operator (name backend doc)
+  "Define frontend NAME calling BACKEND atomically with DOC."
+  `(defun ,name ()
+     ,doc
+     (interactive)
+     (selection-first--call-batch-command #',backend t t)))
+
+(selection-first--define-batch-operator
+ selection-first-swap-case selection-batch-swap-case
+ "Swap case in every selection atomically.")
+(selection-first--define-batch-operator
+ selection-first-paste-before selection-batch-paste-before
+ "Paste the typed vector before selections without replacing them.")
+(selection-first--define-batch-operator
+ selection-first-paste-after selection-batch-paste-after
+ "Paste the typed vector after selections without replacing them.")
+(selection-first--define-batch-operator
+ selection-first-open-line-above selection-batch-open-line-above
+ "Open one empty line above every containing line.")
+(selection-first--define-batch-operator
+ selection-first-open-line-below selection-batch-open-line-below
+ "Open one empty line below every containing line.")
+(selection-first--define-batch-operator
+ selection-first-trim-whitespace selection-batch-trim-whitespace
+ "Trim surrounding whitespace in every selection.")
+(selection-first--define-batch-operator
+ selection-first-join-lines selection-batch-join-lines
+ "Join line breaks inside every selection.")
+(selection-first--define-batch-operator
+ selection-first-yank-delete selection-batch-yank-delete
+ "Copy the typed vector and delete selections atomically.")
+
+(defun selection-first-replace-characters (&optional character)
+  "Replace every selected character with one prompted CHARACTER."
+  (interactive)
+  (let ((committed (or character
+                       (selection-first--read-character
+                        "Replace selected characters with: "))))
+    (selection-first--call-batch-command
+     (lambda () (selection-batch-replace-characters committed)) t t)))
+
+(defun selection-first-insert-line-beginning (string)
+  "Insert fixed STRING at each containing line beginning."
+  (interactive (list (selection-first--read-string "Insert at line beginning: ")))
+  (selection-first--call-batch-command
+   (lambda () (selection-batch-insert-line-beginning string)) t t))
+
+(defun selection-first-insert-line-end (string)
+  "Insert fixed STRING at each containing line end."
+  (interactive (list (selection-first--read-string "Insert at line end: ")))
+  (selection-first--call-batch-command
+   (lambda () (selection-batch-insert-line-end string)) t t))
+
+(defun selection-first-indent-lines (&optional prefix)
+  "Indent containing lines by PREFIX, defaulting to two spaces."
+  (interactive)
+  (selection-first--call-batch-command
+   (lambda () (selection-batch-indent-lines (or prefix "  "))) t t))
+
+(defun selection-first-unindent-lines (&optional amount)
+  "Unindent containing lines by AMOUNT columns, defaulting to two."
+  (interactive)
+  (selection-first--call-batch-command
+   (lambda () (selection-batch-unindent-lines (or amount 2))) t t))
+
+(defun selection-first-redo ()
+  "Redo one whole-buffer text unit after finalizing frontend ownership."
+  (interactive)
+  (selection-first--finalize-typing-episode)
+  (selection-first--collapse-foreign-session)
+  ;; Finalization is irreversible ownership transfer: even when Emacs has no
+  ;; redo candidate, never leave a dead insert state with no typing episode.
+  (selection-first--set-state 'normal)
+  (let ((saved (and (selection-first--own-session-p)
+                    (selection-batch-current-snapshot)))
+        (old-history (copy-tree selection-first--selection-history))
+        (old-selection-redo (copy-tree selection-first--selection-redo)))
+    (when (selection-first--own-session-p) (selection-batch-collapse))
+    (condition-case err
+        (let ((mark-active nil))
+          ;; `undo-redo' is itself Emacs' supported history boundary.  Wrapping
+          ;; it in a change group would add fresh undo state and destroy the
+          ;; redo candidate before the primitive can inspect it.
+          (undo-redo 1)
+          (selection-first--clear-selection-history)
+          (selection-first--set-state 'normal))
+      ((error quit)
+       (when saved
+         (selection-batch-install-snapshot
+          (selection-batch-snapshot-create
+           :buffer (current-buffer) :buffer-tick (buffer-chars-modified-tick)
+           :generation (selection-batch-snapshot-generation saved)
+           :primary-id (selection-batch-snapshot-primary-id saved)
+           :narrowing (cons (point-min) (point-max))
+           :selections (selection-batch-snapshot-selections saved)) t))
+       (setq selection-first--selection-history old-history
+             selection-first--selection-redo old-selection-redo)
+       (signal (car err) (cdr err))))))
 
 (defun selection-first-undo ()
   "Undo one whole-buffer text unit and return to a singleton set."
@@ -1688,11 +1790,25 @@ invoke or replay `self-insert-command'."
     ("p" selection-first-delete "Operate" "Delete selections atomically")
     ("x" selection-first-copy "Operate" "Copy selection vector")
     ("y" selection-first-paste "Operate" "Paste selection vector")
+    ("Y" selection-first-paste-after "Operate" "Paste vector after selections")
+    ("M-y" selection-first-paste-before "Operate" "Paste vector before selections")
     ("r" selection-first-replace "Operate" "Replace selections with fixed text")
+    ("R" selection-first-replace-characters "Operate" "Replace every selected character")
+    ("~" selection-first-swap-case "Operate" "Swap case in selections")
+    ("M-i" selection-first-insert-line-beginning "Operate" "Insert at containing line beginnings")
+    ("M-a" selection-first-insert-line-end "Operate" "Insert at containing line ends")
+    ("O" selection-first-open-line-above "Operate" "Open line above")
+    ("o" selection-first-open-line-below "Operate" "Open line below")
+    ("_" selection-first-trim-whitespace "Operate" "Trim selected whitespace")
+    ("J" selection-first-join-lines "Operate" "Join selected lines")
+    (">" selection-first-indent-lines "Operate" "Indent containing lines")
+    ("<" selection-first-unindent-lines "Operate" "Unindent containing lines")
+    ("M-p" selection-first-yank-delete "Operate" "Copy vector and delete")
     ("U" selection-first-uppercase "Operate" "Uppercase selections")
     ("M-l" selection-first-lowercase "Operate" "Lowercase selections")
     ("M-c" selection-first-capitalize "Operate" "Capitalize selections")
     ("u" selection-first-undo "History" "Undo one whole-buffer text unit")
+    ("M-u" selection-first-redo "History" "Redo one whole-buffer text unit")
     ("q" selection-first-collapse "Exit" "Collapse to primary selection")
     ("<escape>" selection-first-collapse "Exit" "Collapse to primary selection")
     ("C-g" selection-first-collapse "Exit" "Collapse to primary selection")
