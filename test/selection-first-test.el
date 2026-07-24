@@ -2912,5 +2912,114 @@
               (ert-fail (format "Grammar command %s prefixes %s"
                                 (car left) (car right))))))))))
 
+(ert-deftest selection-first-task9-find-till-singleton-and-plural ()
+  (selection-first-test--with-buffer "a1x2x3"
+    (selection-first-test--select 1 2)
+    (selection-first-find-forward ?x)
+    (should (equal '((0 1 4)) (selection-first-test--triples)))
+    (selection-first-till-forward ?x)
+    (should (equal '((0 3 5)) (selection-first-test--triples))))
+  (selection-first-test--with-buffer "a1x2x3--a4x5x6"
+    (selection-first-install-ranges '((a 1 2) (b 9 10)) 'b)
+    (selection-first-find-forward ?x)
+    (should (equal '((a 1 4) (b 9 12)) (selection-first-test--triples)))
+    (should (eq 'b (selection-batch-snapshot-primary-id
+                    (selection-first-current-snapshot))))))
+
+(ert-deftest selection-first-task9-backward-find-till-and-extend-retains-anchor ()
+  (selection-first-test--with-buffer "a1x2x3"
+    (selection-first-test--select 7 7)
+    (selection-first-find-backward ?x)
+    (should (equal '((0 7 5)) (selection-first-test--triples)))
+    (selection-first-till-backward-extend ?x)
+    (should (equal '((0 7 4)) (selection-first-test--triples))))
+  (selection-first-test--with-buffer "a1x2x3"
+    (selection-first-test--select 2 2)
+    (selection-first-find-forward-extend ?x)
+    (should (equal '((0 2 4)) (selection-first-test--triples)))
+    (selection-first-till-forward-extend ?x)
+    (should (equal '((0 2 5)) (selection-first-test--triples)))))
+
+(ert-deftest selection-first-task9-missing-target-and-overlap-are-atomic ()
+  (selection-first-test--with-buffer "x--x"
+    (selection-first-install-ranges '((a 1 2) (b 4 5)) 'a)
+    (let ((before (selection-first-test--selection-state)))
+      (should-error (selection-first-find-forward ?x) :type 'user-error)
+      (should (equal before (selection-first-test--selection-state)))))
+  (selection-first-test--with-buffer "a-x-x"
+    (selection-first-install-ranges '((a 1 2) (b 3 4)) 'a)
+    (let ((before (selection-first-test--selection-state)))
+      (should-error (selection-first-find-forward ?x) :type 'user-error)
+      (should (equal before (selection-first-test--selection-state))))))
+
+(ert-deftest selection-first-task9-repeat-is-position-free-success-only-and-history-owned ()
+  (selection-first-test--with-buffer "a-x-a-x-a"
+    (selection-first-test--select 1 2)
+    (selection-first-find-forward ?x)
+    (let ((recipe (copy-tree selection-first--last-find-recipe))
+          (history-length (length selection-first--selection-history)))
+      (should (equal '(:character 120 :direction forward :inclusive t :extend nil)
+                     recipe))
+      (should-not (cl-some (lambda (value)
+                            (or (bufferp value) (markerp value) (overlayp value)))
+                          recipe))
+      (selection-first-repeat-find)
+      (should (equal '((0 3 8)) (selection-first-test--triples)))
+      (should (= (1+ history-length)
+                 (length selection-first--selection-history)))
+      (let ((after-success (selection-first-current-snapshot)))
+        (should-error (selection-first-repeat-find) :type 'user-error)
+        (should (equal after-success (selection-first-current-snapshot)))
+        (should (equal recipe selection-first--last-find-recipe))))))
+
+(ert-deftest selection-first-task9-failed-direct-find-does-not-replace-recipe ()
+  (selection-first-test--with-buffer "a-x"
+    (selection-first-test--select 1 2)
+    (selection-first-find-forward ?x)
+    (let ((recipe (copy-tree selection-first--last-find-recipe))
+          (before (selection-first-test--selection-state)))
+      (should-error (selection-first-find-forward ?q) :type 'user-error)
+      (should (equal recipe selection-first--last-find-recipe))
+      (should (equal before (selection-first-test--selection-state))))))
+
+(ert-deftest selection-first-task9-prompt-quit-is-atomic-and-uses-safe-reader ()
+  (selection-first-test--with-buffer "a-x"
+    (selection-first-install-ranges '((a 1 2) (b 3 4)) 'a)
+    (let ((before (selection-first-test--selection-state)) calls)
+      (cl-letf (((symbol-function 'selection-batch-safe-prompt)
+                 (lambda (&rest _arguments)
+                   (setq calls (1+ (or calls 0)))
+                   (signal 'quit nil))))
+        (let (caught)
+          (condition-case nil
+              (call-interactively #'selection-first-find-forward)
+            (quit (setq caught t)))
+          (should caught)))
+      (should (= calls 1))
+      (should (equal before (selection-first-test--selection-state)))
+      (should-not selection-first--last-find-recipe))))
+
+(ert-deftest selection-first-task9-real-command-loop-covers-every-family ()
+  (dolist (case '(("f x" 2 2 ((0 2 4)))
+                  ("F x" 2 2 ((0 2 4)))
+                  ("C-f x" 2 2 ((0 2 3)))
+                  ("C-S-f x" 2 2 ((0 2 3)))
+                  ("M-f x" 7 7 ((0 7 5)))
+                  ("M-F x" 7 7 ((0 7 5)))
+                  ("C-M-f x" 7 7 ((0 7 6)))
+                  ("C-M-S-f x" 7 7 ((0 7 6)))))
+    (selection-first-test--with-buffer "a1x2x3"
+      (selection-first-test--select (nth 1 case) (nth 2 case))
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (execute-kbd-macro (kbd (car case))))
+      (should (equal (nth 3 case) (selection-first-test--triples)))))
+  (selection-first-test--with-buffer "a-x-a-x"
+    (selection-first-test--select 1 2)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "f x M-.")))
+    (should (equal '((0 3 8)) (selection-first-test--triples)))))
+
 (provide 'selection-first-test)
 ;;; selection-first-test.el ends here

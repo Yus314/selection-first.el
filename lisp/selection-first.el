@@ -143,6 +143,9 @@ The plist contains `:goals' and the successful result `:fingerprint'.")
 (defvar-local selection-first--selection-redo nil
   "Frontend selection-only redo snapshots for the current buffer.")
 
+(defvar-local selection-first--last-find-recipe nil
+  "Last successful position-free character find recipe in this buffer.")
+
 (defun selection-first--clear-selection-history ()
   "Clear frontend selection-only undo and redo state."
   (setq selection-first--selection-history nil
@@ -784,6 +787,99 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
       (selection-batch-read-regexp prompt)
     (read-regexp prompt)))
 
+(defun selection-first--read-character (prompt)
+  "Read exactly one committed character with PROMPT at a safe boundary."
+  (selection-first--collapse-foreign-session)
+  (let ((reader
+         (lambda (text)
+           (let ((event (read-char-exclusive text)))
+             (when (= event 27) (signal 'quit nil))
+             (unless (characterp event)
+               (user-error "Find target must be exactly one character"))
+             event))))
+    (if (selection-first--own-session-p)
+        (selection-batch-safe-prompt reader prompt)
+      (funcall reader prompt))))
+
+(defun selection-first--execute-find-recipe (recipe)
+  "Apply position-free character find RECIPE and record frontend history."
+  (let* ((limit (selection-first--valid-history-limit))
+         (before (selection-first-current-snapshot))
+         (candidate
+          (selection-batch-transform-find-character
+           before (plist-get recipe :character) (plist-get recipe :direction)
+           (plist-get recipe :inclusive) (plist-get recipe :extend)))
+         (after
+          (selection-first--apply-transform-raw
+           (lambda (current)
+             (unless (selection-first--snapshot-semantic-equal-p before current)
+               (user-error "Selection set changed while finding a character"))
+             candidate)
+           nil)))
+    (selection-first--record-selection-transition before after limit)
+    after))
+
+(defun selection-first--find-character
+    (character direction inclusive extend prompt)
+  "Read or use CHARACTER and apply one find recipe described by other args."
+  ;; Capture before prompting so context changes during a suspended reader
+  ;; cannot silently retarget the operation.
+  (let* ((before (selection-first-current-snapshot))
+         (committed (or character (selection-first--read-character prompt)))
+         (recipe (list :character committed :direction direction
+                       :inclusive inclusive :extend extend)))
+    (selection-first--assert-current-snapshot-context before)
+    (when (selection-first--own-session-p)
+      (unless (= (selection-batch-snapshot-generation before)
+                 (selection-batch-snapshot-generation
+                  (selection-batch-current-snapshot)))
+        (user-error "Selection set changed while prompting")))
+    (let ((result (selection-first--execute-find-recipe recipe)))
+      (setq selection-first--last-find-recipe (copy-tree recipe))
+      result)))
+
+(defmacro selection-first--define-find-command
+    (name direction inclusive extend prompt description)
+  "Define NAME as one character-find command with the supplied semantics."
+  `(defun ,name (&optional character)
+     ,description
+     (interactive)
+     (selection-first--find-character
+      character ',direction ,inclusive ,extend ,prompt)))
+
+(selection-first--define-find-command
+ selection-first-find-forward forward t nil "Find forward: "
+ "Select forward through the next prompted character.")
+(selection-first--define-find-command
+ selection-first-find-forward-extend forward t t "Extend find forward: "
+ "Extend forward through the next prompted character.")
+(selection-first--define-find-command
+ selection-first-till-forward forward nil nil "Till forward: "
+ "Select forward up to, but excluding, the next prompted character.")
+(selection-first--define-find-command
+ selection-first-till-forward-extend forward nil t "Extend till forward: "
+ "Extend forward up to, but excluding, the next prompted character.")
+(selection-first--define-find-command
+ selection-first-find-backward backward t nil "Find backward: "
+ "Select backward through the previous prompted character.")
+(selection-first--define-find-command
+ selection-first-find-backward-extend backward t t "Extend find backward: "
+ "Extend backward through the previous prompted character.")
+(selection-first--define-find-command
+ selection-first-till-backward backward nil nil "Till backward: "
+ "Select backward up to, but excluding, the previous prompted character.")
+(selection-first--define-find-command
+ selection-first-till-backward-extend backward nil t "Extend till backward: "
+ "Extend backward up to, but excluding, the previous prompted character.")
+
+(defun selection-first-repeat-find ()
+  "Repeat the last successful character find/till without prompting."
+  (interactive)
+  (unless selection-first--last-find-recipe
+    (user-error "No successful character find to repeat"))
+  (selection-first--execute-find-recipe
+   (copy-tree selection-first--last-find-recipe)))
+
 (defun selection-first-keep-regexp (regexp)
   "Keep selections whose text matches REGEXP."
   (interactive (list (selection-first--read-regexp "Keep selections matching: ")))
@@ -1192,6 +1288,15 @@ invoke or replay `self-insert-command'."
 (defconst selection-first--grammar
   '(("d" selection-first-backward-char "Move" "Select previous character")
     ("n" selection-first-forward-char "Move" "Select next character")
+    ("f" selection-first-find-forward "Find" "Find forward including target")
+    ("F" selection-first-find-forward-extend "Find" "Extend find forward including target")
+    ("C-f" selection-first-till-forward "Find" "Till forward excluding target")
+    ("C-S-f" selection-first-till-forward-extend "Find" "Extend till forward excluding target")
+    ("M-f" selection-first-find-backward "Find" "Find backward including target")
+    ("M-F" selection-first-find-backward-extend "Find" "Extend find backward including target")
+    ("C-M-f" selection-first-till-backward "Find" "Till backward excluding target")
+    ("C-M-S-f" selection-first-till-backward-extend "Find" "Extend till backward excluding target")
+    ("M-." selection-first-repeat-find "Find" "Repeat last successful find/till")
     ("t" selection-first-previous-line "Move" "Move to previous logical line")
     ("s" selection-first-next-line "Move" "Move to next logical line")
     ("D" selection-first-backward-char-extend "Extend" "Extend cursor backward")
@@ -1439,7 +1544,8 @@ or invalidate singleton history afterward if they changed source text."
   :init-value nil
   :lighter (:eval (selection-first--lighter))
   :keymap selection-first-mode-map
-  (setq selection-first--vertical-run nil)
+  (setq selection-first--vertical-run nil
+        selection-first--last-find-recipe nil)
   (selection-first--clear-selection-history)
     (if selection-first-mode
       (progn

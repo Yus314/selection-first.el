@@ -21,7 +21,7 @@
      previous-character next-character move-horizontal extend-horizontal move-vertical extend-vertical
      previous-word next-word beginning-of-line end-of-line whole-line-excluding-newline
      whole-line-including-newline whole-buffer find-character-forward till-character-forward
-     find-character-backward till-character-backward reverse-direction collapse-directed-cursors)
+     find-character-backward till-character-backward repeat-find reverse-direction collapse-directed-cursors)
     (B
      next-equal-occurrence previous-equal-occurrence all-equal-occurrences regexp-accessible-buffer
      regexp-inside-selections split-multiline-lines split-by-regexp keep-regexp drop-regexp
@@ -106,6 +106,54 @@
               :direction (backward) :primary-index 0 :mode normal
               :registers (:typed-vector nil) :undo-restores-initial t)
             '("d") '("h") "1.2,1.2" "1.1,1.1" mode-ignored)
+           (selection-first-command-golf--task6-case
+            "find-character-forward" 'A
+            "Skip the directed cursor character and select through the next x"
+            "a1x2x3\n" '(:ranges ((source 1 2)) :primary source :mode normal)
+            '(:buffer "a1x2x3\n" :selections ((1 4)) :selected-texts ("a1x")
+              :direction (forward) :primary-index 0 :mode normal
+              :registers (:typed-vector nil) :undo-restores-initial t)
+            '("f" "x") "One find command plus one committed target character are necessary"
+            '("f" "x") "1.1,1.1" "1.1,1.3"
+            "Pinned Kakoune f prompts for one character and includes its next occurrence")
+           (selection-first-command-golf--task6-case
+            "till-character-forward" 'A
+            "Skip the directed cursor character and select up to but excluding the next x"
+            "a1x2x3\n" '(:ranges ((source 1 2)) :primary source :mode normal)
+            '(:buffer "a1x2x3\n" :selections ((1 3)) :selected-texts ("a1")
+              :direction (forward) :primary-index 0 :mode normal
+              :registers (:typed-vector nil) :undo-restores-initial t)
+            '("C-f" "x") "One till command plus one committed target character are necessary"
+            '("t" "x") "1.1,1.1" "1.1,1.2"
+            "Pinned Kakoune t prompts for one character and excludes its next occurrence")
+           (selection-first-command-golf--task6-case
+            "find-character-backward" 'A "From b, select backward through the previous x"
+            "x12b\n" '(:ranges ((source 4 5)) :primary source :mode normal)
+            '(:buffer "x12b\n" :selections ((1 5)) :selected-texts ("x12b")
+              :direction (backward) :primary-index 0 :mode normal
+              :registers (:typed-vector nil) :undo-restores-initial t)
+            '("M-f" "x") "One backward find command plus one committed target character are necessary"
+            '("<a-f>" "x") "1.4,1.4" "1.4,1.1"
+            "Pinned Kakoune alt-f includes the previous prompted character")
+           (selection-first-command-golf--task6-case
+            "till-character-backward" 'A "From b, select backward excluding the previous x"
+            "x12b\n" '(:ranges ((source 4 5)) :primary source :mode normal)
+            '(:buffer "x12b\n" :selections ((2 5)) :selected-texts ("12b")
+              :direction (backward) :primary-index 0 :mode normal
+              :registers (:typed-vector nil) :undo-restores-initial t)
+            '("C-M-f" "x") "One backward till command plus one committed target character are necessary"
+            '("<a-t>" "x") "1.4,1.4" "1.4,1.2"
+            "Pinned Kakoune alt-t excludes the previous prompted character")
+           (selection-first-command-golf--task6-case
+            "repeat-find" 'A "Find the next x, then repeat without another prompt"
+            "a1x2x3\n" '(:ranges ((source 1 2)) :primary source :mode normal)
+            '(:buffer "a1x2x3\n" :selections ((3 6)) :selected-texts ("x2x")
+              :direction (forward) :primary-index 0 :mode normal
+              :registers (:typed-vector nil) :undo-restores-initial t)
+            '("f" "x" "M-.")
+            "Without preloaded history, prompted find costs two events and repeat costs one"
+            '("f" "x" "<a-.>") "1.1,1.1" "1.3,1.5"
+            "Pinned Kakoune f followed by alt-period is its direct character-find repeat family")
            (selection-first-command-golf--strict-case
             "reverse-direction" "abc\n" '(:ranges ((source 1 3)) :primary source :mode normal)
             '(:buffer "abc\n" :selections ((1 3)) :selected-texts ("ab")

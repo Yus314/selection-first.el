@@ -912,5 +912,119 @@
       (selection-batch-test--snapshot (current-buffer) '((only 1 2)) 'only))
      :type 'user-error)))
 
+(ert-deftest selection-batch-find-character-forward-find-till-move-extend ()
+  (selection-batch-test--with-buffer "a1x2x3"
+    (let ((snapshot (selection-batch-test--snapshot
+                     (current-buffer) '((a 1 2) (b 4 5)) 'b)))
+      (should (equal '((a 1 4) (b 4 6))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-find-character
+                       snapshot ?x 'forward t nil))))
+      (should (equal '((a 1 3) (b 4 5))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-find-character
+                       snapshot ?x 'forward nil nil))))
+      (should (equal '((a 1 4) (b 4 6))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-find-character
+                       snapshot ?x 'forward t t)))))))
+
+(ert-deftest selection-batch-find-character-backward-find-till-move-extend ()
+  (selection-batch-test--with-buffer "x1x2x3x4x"
+    (let ((snapshot (selection-batch-test--snapshot
+                     (current-buffer) '((a 10 10) (b 6 5)) 'a)))
+      (should (equal '((a 10 7) (b 6 3))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-find-character
+                       snapshot ?x 'backward t nil))))
+      (should (equal '((a 10 8) (b 6 4))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-find-character
+                       snapshot ?x 'backward nil nil))))
+      (should (equal '((a 10 7) (b 6 3))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-find-character
+                       snapshot ?x 'backward t t)))))))
+
+(ert-deftest selection-batch-find-character-skips-the-directed-cursor-character ()
+  ;; Pinned Kakoune increments/decrements before testing.  In half-open form,
+  ;; the current character is cursor-1 for forward selections and cursor for
+  ;; backward selections; neither may satisfy the find.
+  (selection-batch-test--with-buffer "xxxx"
+    (let ((snapshot (selection-batch-test--snapshot
+                     (current-buffer) '((forward 1 2)))))
+      (should (equal '((forward 1 3))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-find-character
+                       snapshot ?x 'forward t nil)))))
+    (let ((snapshot (selection-batch-test--snapshot
+                     (current-buffer) '((backward 4 3)))))
+      (should (equal '((backward 4 2))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-find-character
+                       snapshot ?x 'backward t nil)))))))
+
+(ert-deftest selection-batch-find-character-is-atomic-for-missing-plural-target ()
+  (selection-batch-test--with-buffer "x--x"
+    (let* ((snapshot (selection-batch-test--snapshot
+                      (current-buffer) '((a 1 2) (b 4 5))))
+           (original (copy-tree (selection-batch-test--triples snapshot))))
+      (should-error (selection-batch-transform-find-character
+                     snapshot ?x 'forward t nil)
+                    :type 'user-error)
+      (should (equal original (selection-batch-test--triples snapshot))))))
+
+(ert-deftest selection-batch-find-character-rejects-duplicate-results ()
+  (selection-batch-test--with-buffer "a--x"
+    (let* ((snapshot (selection-batch-test--snapshot
+                      (current-buffer) '((a 1 2) (b 1 1)) 'b))
+           (original (copy-tree (selection-batch-test--triples snapshot))))
+      (should-error (selection-batch-transform-find-character
+                     snapshot ?x 'forward t nil)
+                    :type 'user-error)
+      (should (equal original (selection-batch-test--triples snapshot)))
+      (should (eq 'b (selection-batch-snapshot-primary-id snapshot))))))
+
+(ert-deftest selection-batch-find-character-honors-eol-eof-narrowing-and-unicode ()
+  (selection-batch-test--with-buffer "α→β\nζ"
+    (let ((snapshot (selection-batch-test--snapshot
+                     (current-buffer) '((unicode 1 2)))))
+      (should (equal '((unicode 1 5))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-find-character
+                       snapshot ?\n 'forward t nil)))))
+    (let ((snapshot (selection-batch-test--snapshot
+                     (current-buffer) '((eol 3 4)))))
+      (should (equal '((eol 3 5))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-find-character
+                       snapshot ?\n 'forward t nil)))))
+    (narrow-to-region 2 6)
+    (let ((snapshot (selection-batch-test--snapshot
+                     (current-buffer) '((unicode 2 3)))))
+      (should (equal '((unicode 2 4))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-find-character
+                       snapshot ?β 'forward t nil))))
+      (widen)
+      (should-error (selection-batch-transform-find-character
+                     snapshot ?β 'forward t nil)
+                    :type 'user-error))))
+
+(ert-deftest selection-batch-find-character-rejects-stale-tick-and-invalid-recipe ()
+  (selection-batch-test--with-buffer "abcx"
+    (let ((snapshot (selection-batch-test--snapshot
+                     (current-buffer) '((a 1 2)))))
+      (insert "!")
+      (should-error (selection-batch-transform-find-character
+                     snapshot ?x 'forward t nil)
+                    :type 'user-error))
+    (let ((snapshot (selection-batch-test--snapshot
+                     (current-buffer) '((a 1 2)))))
+      (dolist (arguments '(("x" forward t nil) (?x sideways t nil)))
+        (should-error
+         (apply #'selection-batch-transform-find-character snapshot arguments)
+         :type 'user-error)))))
+
 (provide 'selection-batch-core-test)
 ;;; selection-batch-core-test.el ends here

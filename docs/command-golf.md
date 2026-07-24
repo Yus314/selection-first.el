@@ -1,15 +1,39 @@
-# Command-golf Task 8 product checkpoint
+# Command-golf Task 9 product checkpoint
 
 This harness maintains a finite inventory of required editing tasks. It does **not** claim Kakoune parity, and the inventory must not be confused with an executable corpus.
 
 ## Honest coverage states
 
-The current inventory has 81 named required tasks:
+The current inventory has 82 named required tasks:
 
-- **13 specified and executable contracts**: the prior eight plus `whole-line-including-newline`, `whole-buffer`, `merge-contiguous`, `keep-primary`, and `drop-primary`;
-- **68 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
+- **18 specified and executable contracts**: the prior thirteen plus forward/backward find, forward/backward till, and repeat-find;
+- **64 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
 
-Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 13 executable counts and separately reports `provisional_requirements: 68`.
+Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 18 executable counts and separately reports `provisional_requirements: 64`.
+
+Task 9 assigns the dogfood candidates `f`/`F` and `M-f`/`M-F` to inclusive
+forward/backward find move/extend, `C-f`/`C-S-f` and `C-M-f`/`C-M-S-f` to exclusive
+forward/backward till move/extend, and `M-.` to position-free repeat. No prior
+binding moved. The reader commits exactly one character through the suspended
+prompt boundary. Search skips the directed cursor character, matching the pinned
+Kakoune implementation's pre-search increment/decrement. A plural miss or output
+overlap fails before one candidate installation; recipes commit only on success.
+
+The five promoted Task 9 contracts are exactly:
+
+| Contract | selection-first | Kakoune | Delta |
+|---|---:|---:|---:|
+| `find-character-forward` | `f x` (2) | `f x` (2) | 0 |
+| `till-character-forward` | `C-f x` (2) | `t x` (2) | 0 |
+| `find-character-backward` | `M-f x` (2) | `<a-f> x` (2) | 0 |
+| `till-character-backward` | `C-M-f x` (2) | `<a-t> x` (2) | 0 |
+| `repeat-find` | `f x M-.` (3) | `f x <a-.>` (3) | 0 |
+
+These lower bounds count the mandatory command, committed target character, and
+repeat event. Pinned execution reproduced exact bytes and raw selection
+descriptors. Extend forms, plural failure variants, Unicode, narrowing, EOF/EOL,
+and collision handling have runtime ERT coverage but no extra promoted golf case;
+no comparator minimality claim is made for those variants.
 
 Task 8 assigns `h`/`e` and `H`/`E` to line-bound selection/extension,
 `v`/`V` to whole lines without/with newline, `%` to accessible buffer,
@@ -75,7 +99,7 @@ Changing a specified event, fixture, or expected state therefore fails report mo
 
 Every observable is `strict`, `semantic`, or `ignored` with a reason. Kakoune frontend mode is currently ignored because it is not reliably extracted; output never presents a fabricated measured mode. The registered `directed-cursor-locations` pure oracle has direction-aware raw-state tests for both editor representations, including one-character, wider, BOF/EOL/EOF, backward, and Unicode character-offset examples. No current executable contract uses semantic equivalence. Until reliable raw semantic state (including primary identity) is exported by both runners, schema validation rejects every semantic corpus record rather than accepting an unexercised claim.
 
-JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Reports publish modifier and prefix diagnostics for both editors. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 13 executable records have zero positive deltas: two are -1 and eleven are 0. The release gate remains blocked by 68 provisional requirements.
+JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Reports publish modifier and prefix diagnostics for both editors. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 18 executable records have zero positive deltas: two are -1 and sixteen are 0. The release gate remains blocked by 64 provisional requirements.
 
 ## Corpus maintenance
 
@@ -87,5 +111,5 @@ JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payload
 
 ## Key allocation checkpoint
 
-Task 8 allocated only the dogfood candidates listed above. Grammar-derived ERT
+Tasks 8 and 9 allocated only the dogfood candidates listed above. Grammar-derived ERT
 proves exact key uniqueness and that no command sequence prefixes another.

@@ -38,6 +38,9 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | Key | Operation |
 |---|---|
 | `d` / `n` | select previous / next character |
+| `f` / `F`, `M-f` / `M-F` | find including target forward/backward, move/extend |
+| `C-f` / `C-S-f`, `C-M-f` / `C-M-S-f` | till excluding target forward/backward, move/extend |
+| `M-.` | repeat the last successful find/till without prompting |
 | `t` / `s` | move each cursor to previous / next logical line |
 | `D` / `N`, `T` / `S` | extend character / line selections |
 | `b` / `w` | previous / next word boundary |
@@ -118,13 +121,12 @@ nix flake check path:.
 ```
 
 The command-golf task inventory and pinned Kakoune runner are documented in
-[`docs/command-golf.md`](docs/command-golf.md). At the Task 8 checkpoint the
-inventory contains 81 requirements: 13 contracts are specified/executable and
-68 remain provisional. Task 8 honestly promotes only `whole-line-including-newline`,
-`whole-buffer`, `merge-contiguous`, `keep-primary`, and `drop-primary`; the
-other newly implemented primitives remain provisional until exact task-specific
-Kakoune fixtures and comparable observables are proved. Report mode executes and
-checks all 13 contracts; strict mode is the
+[`docs/command-golf.md`](docs/command-golf.md). At the Task 9 checkpoint the
+inventory contains 82 requirements: 18 contracts are specified/executable and
+64 remain provisional. Task 9 promotes only four direct find/till tasks and one
+prompt-then-repeat task after exact pinned Kakoune execution. Extend variants
+remain tested runtime behavior but are not promoted as additional corpus claims.
+Report mode executes and checks all 18 contracts; strict mode is the
 intentionally blocked release gate. This is not a parity claim. Neither mode
 loads personal Kakoune configuration.
 

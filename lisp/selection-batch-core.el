@@ -1134,6 +1134,84 @@ existing selections keep their IDs and direction, and output is in buffer order.
    (vconcat (mapcar function
                     (append (selection-batch--snapshot-selections snapshot) nil)))))
 
+(defun selection-batch--assert-readable-snapshot-context (snapshot)
+  "Reject SNAPSHOT before a transform reads its buffer contents."
+  (selection-batch--validate-snapshot snapshot)
+  (with-current-buffer (selection-batch-snapshot-buffer snapshot)
+    (unless (= (selection-batch-snapshot-buffer-tick snapshot)
+               (buffer-chars-modified-tick))
+      (user-error "Selection snapshot buffer tick is stale"))
+    (unless (equal (selection-batch-snapshot-narrowing snapshot)
+                   (cons (point-min) (point-max)))
+      (user-error "Selection snapshot narrowing is stale")))
+  snapshot)
+
+(defun selection-batch--directed-character-position (selection minimum maximum)
+  "Return SELECTION's inclusive directed-cursor character in MINIMUM..MAXIMUM.
+Half-open forward cursors denote the preceding character and backward cursors
+denote the following character.  Empty carets denote the following character,
+except at MAXIMUM where they denote the preceding accessible character."
+  (let ((cursor (selection-batch-snapshot-selection-cursor selection)))
+    (cond
+     ((not (selection-batch-selection-empty-p selection))
+      (if (selection-batch-selection-forward-p selection) (1- cursor) cursor))
+     ((< cursor maximum) cursor)
+     ((> cursor minimum) (1- cursor))
+     (t (user-error "Cannot find from an empty accessible buffer")))))
+
+(defun selection-batch-transform-find-character
+    (snapshot character direction inclusive extend)
+  "Find CHARACTER independently from every directed cursor in SNAPSHOT.
+DIRECTION is `forward' or `backward'.  Skip the current cursor character, as
+pinned Kakoune does.  INCLUDE the target for find semantics; otherwise stop
+before it for till semantics.  Retain source anchors only when EXTEND is
+non-nil.  Signal atomically when any source has no target or results collide."
+  (unless (characterp character)
+    (user-error "Find target must be exactly one character"))
+  (unless (memq direction '(forward backward))
+    (user-error "Unknown find direction: %S" direction))
+  (selection-batch--assert-readable-snapshot-context snapshot)
+  (with-current-buffer (selection-batch-snapshot-buffer snapshot)
+    (let* ((minimum (point-min))
+           (maximum (point-max))
+           (needle (char-to-string character))
+           (candidate
+            (selection-batch--map-transform
+             snapshot
+             (lambda (selection)
+               (let* ((current (selection-batch--directed-character-position
+                                selection minimum maximum))
+                      (target
+                       (save-excursion
+                         (if (eq direction 'forward)
+                             (progn
+                               (goto-char (1+ current))
+                               (when (search-forward needle nil t)
+                                 (match-beginning 0)))
+                           (goto-char current)
+                           (when (search-backward needle nil t)
+                             (match-beginning 0))))))
+                 (unless target
+                   (user-error
+                    "Character %c was not found %s from every selection"
+                    character direction))
+                 (let ((destination
+                        (if (eq direction 'forward)
+                            (if inclusive (1+ target) target)
+                          (if inclusive target (1+ target))))
+                       (anchor
+                        (if extend
+                            (selection-batch-snapshot-selection-anchor selection)
+                          (if (eq direction 'forward) current (1+ current)))))
+                   (selection-batch-snapshot-selection-create
+                    :id (selection-batch-snapshot-selection-id selection)
+                    :anchor anchor :cursor destination))))))
+           (normalization (selection-batch-normalize candidate 'reject)))
+      (when (plist-get (selection-batch-normalization-diagnostics normalization)
+                       :duplicate-ids)
+        (user-error "Character find would create duplicate selections"))
+      (selection-batch-normalization-snapshot normalization))))
+
 (defun selection-batch-transform-line-boundary (snapshot boundary extend)
   "Move each SNAPSHOT cursor to logical line BOUNDARY.
 BOUNDARY is `beginning' or `end'.  Retain anchors when EXTEND is non-nil;
