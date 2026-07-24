@@ -157,7 +157,9 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
   (and (not (memq command '(selection-first-native-key-once selection-first-native-once
                             execute-extended-command call-last-kbd-macro)))
        (pcase state
-         ('normal (selection-first--normal-command-p command))
+         ('normal (or (selection-first--normal-command-p command)
+                      (memq command '(digit-argument universal-argument
+                                      universal-argument-more negative-argument))))
          ('batch-insert (selection-first--batch-command-p command))
          ('insert (memq command '(self-insert-command newline newline-and-indent
                                   backward-delete-char-untabify delete-forward-char
@@ -291,6 +293,13 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
     (should (selection-first-command-golf--admissible-command-p command 'prompt)))
   (dolist (command '(execute-extended-command eval-expression forward-char))
     (should-not (selection-first-command-golf--admissible-command-p command 'prompt))))
+
+(ert-deftest selection-first-command-golf-count-argument-is-normal-only ()
+  (dolist (command '(digit-argument universal-argument
+                     universal-argument-more negative-argument))
+    (should (selection-first-command-golf--admissible-command-p command 'normal))
+    (should-not (selection-first-command-golf--admissible-command-p command 'prompt))
+    (should-not (selection-first-command-golf--admissible-command-p command 'insert))))
 (ert-deftest selection-first-command-golf-schema-rejects-duplicates ()
   (should-error (selection-first-command-golf-validate-corpus
                  (list (car selection-first-command-golf-corpus)

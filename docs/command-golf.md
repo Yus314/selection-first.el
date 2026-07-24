@@ -1,15 +1,41 @@
-# Command-golf Task 10 product checkpoint
+# Command-golf Task 11 product checkpoint
 
 This harness maintains a finite inventory of required editing tasks. It does **not** claim Kakoune parity, and the inventory must not be confused with an executable corpus.
 
 ## Honest coverage states
 
-The current inventory has 82 named required tasks:
+The current corpus has 84 required cases (82 named task requirements plus two
+measured count variants):
 
-- **22 specified and executable contracts**: the prior eighteen plus per-selection regexp select/split and regexp keep/drop;
+- **24 specified and executable contracts**: the prior twenty-two plus two measured counted cases;
 - **60 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
 
-Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 22 executable counts and separately reports `provisional_requirements: 60`.
+Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 24 executable counts and separately reports `provisional_requirements: 60`.
+
+Task 11 deliberately supports counts only for character move/extend and
+find/till.  These are the families for which promoted count fixtures demonstrate
+value; word, logical-line, primary rotation, occurrence gathering, and all
+operators remain uncounted.  In normal state, enter a positive decimal count
+with Emacs's existing argument syntax, then the owned command: for example
+`M-1 M-0 n` and `M-2 f x`.  `C-u` is also ordinary Emacs prefix plumbing (and
+means four), but is not a shorter decimal golf spelling.  Zero, negative, and
+malformed direct counts are rejected before candidate/history/recipe mutation.
+The digits are not selection-first bindings and no existing binding moved.
+
+The promoted count fixtures execute exactly against pinned Kakoune:
+
+| Contract | selection-first | Kakoune | Delta |
+|---|---:|---:|---:|
+| `counted-next-character-10` | `M-1 M-0 n` (3) | `1 0 l` (3) | 0 |
+| `counted-find-forward-2` | `M-2 f x` (3) | `2 f x` (3) | 0 |
+
+Both decimal digits in selection-first are modified-event diagnostics, while
+Kakoune's are unmodified; this ergonomic difference is reported rather than
+hidden.  They are argument events, not selection-first prefix transitions.
+Pinned execution reproduced `1.11,1.11` and `1.1,1.5`, respectively.  Counted
+find stores only character, direction, inclusion/extension policy, and count;
+it stores no position.  Each counted command computes and installs one immutable
+candidate and records at most one selection-history transition.
 
 Task 10 adds the unbound modified events `M-s`/`M-S` for per-selection regexp
 select/split and `M-k`/`M-K` for regexp keep/drop; the existing `SPC` refinement
@@ -124,7 +150,7 @@ Changing a specified event, fixture, or expected state therefore fails report mo
 
 Every observable is `strict`, `semantic`, or `ignored` with a reason. Kakoune frontend mode is currently ignored because it is not reliably extracted; output never presents a fabricated measured mode. The registered `directed-cursor-locations` pure oracle has direction-aware raw-state tests for both editor representations, including one-character, wider, BOF/EOL/EOF, backward, and Unicode character-offset examples. No current executable contract uses semantic equivalence. Until reliable raw semantic state (including primary identity) is exported by both runners, schema validation rejects every semantic corpus record rather than accepting an unexercised claim.
 
-JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Reports publish modifier and prefix diagnostics for both editors. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 22 executable records have zero positive deltas: two are -1 and twenty are 0. The release gate remains blocked by 60 provisional requirements.
+JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Reports publish modifier and prefix diagnostics for both editors. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 24 executable records have zero positive deltas: two are -1 and twenty-two are 0. The release gate remains blocked by 60 provisional requirements.
 
 ## Corpus maintenance
 

@@ -3052,7 +3052,8 @@
     (selection-first-find-forward ?x)
     (let ((recipe (copy-tree selection-first--last-find-recipe))
           (history-length (length selection-first--selection-history)))
-      (should (equal '(:character 120 :direction forward :inclusive t :extend nil)
+      (should (equal '(:character 120 :direction forward :inclusive t :extend nil
+                       :count 1)
                      recipe))
       (should-not (cl-some (lambda (value)
                             (or (bufferp value) (markerp value) (overlayp value)))
@@ -3114,6 +3115,73 @@
       (switch-to-buffer (current-buffer))
       (execute-kbd-macro (kbd "f x M-.")))
     (should (equal '((0 3 8)) (selection-first-test--triples)))))
+
+(ert-deftest selection-first-task11-counted-character-one-and-many ()
+  (selection-first-test--with-buffer "abcdefghijklmnop"
+    (selection-first-install-ranges '((a 1 2) (b 4 5)) 'b)
+    (selection-first-forward-char 1)
+    (should (equal '((a 2 3) (b 5 6)) (selection-first-test--triples)))
+    (should (= 1 (length selection-first--selection-history)))
+    (selection-first-forward-char 3)
+    (should (equal '((a 5 6) (b 8 9)) (selection-first-test--triples)))
+    (should (= 2 (length selection-first--selection-history)))
+    (selection-first-backward-char 2)
+    (should (equal '((a 4 3) (b 7 6)) (selection-first-test--triples)))
+    (should (eq 'b (selection-batch-snapshot-primary-id
+                    (selection-first-current-snapshot))))))
+
+(ert-deftest selection-first-task11-counted-character-atomic-boundary-and-count-validation ()
+  (dolist (count '(0 -1 bad 1.5))
+    (selection-first-test--with-buffer "abc"
+      (selection-first-test--select 1 2)
+      (let ((before (selection-first-test--selection-state)))
+        (should-error (selection-first-forward-char count) :type 'user-error)
+        (should (equal before (selection-first-test--selection-state))))))
+  (selection-first-test--with-buffer "abcdef"
+    (selection-first-install-ranges '((a 1 2) (b 5 6)) 'a)
+    (let ((before (selection-first-test--selection-state)))
+      (should-error (selection-first-forward-char 2) :type 'user-error)
+      (should (equal before (selection-first-test--selection-state))))))
+
+(ert-deftest selection-first-task11-counted-find-is-nth-target-and-position-free ()
+  (selection-first-test--with-buffer "a-x-x-x--a-x-x-x"
+    (selection-first-install-ranges '((a 1 2) (b 10 11)) 'b)
+    (selection-first-find-forward ?x 2)
+    (should (equal '((a 1 6) (b 10 15)) (selection-first-test--triples)))
+    (should (= 1 (length selection-first--selection-history)))
+    (should (equal '(:character 120 :direction forward :inclusive t
+                     :extend nil :count 2)
+                   selection-first--last-find-recipe))
+    (should-not (cl-some (lambda (value)
+                           (or (bufferp value) (markerp value) (overlayp value)))
+                         selection-first--last-find-recipe))))
+
+(ert-deftest selection-first-task11-counted-find-backward-till-and-failure-preserve-state ()
+  (selection-first-test--with-buffer "x-x-x-a"
+    (selection-first-test--select 8 8)
+    (selection-first-till-backward ?x 2)
+    (should (equal '((0 8 4)) (selection-first-test--triples)))
+    (let ((recipe (copy-tree selection-first--last-find-recipe))
+          (history (copy-sequence selection-first--selection-history))
+          (before (selection-first-test--selection-state)))
+      (should-error (selection-first-find-backward ?x 9) :type 'user-error)
+      (should (equal before (selection-first-test--selection-state)))
+      (should (equal history selection-first--selection-history))
+      (should (equal recipe selection-first--last-find-recipe)))))
+
+(ert-deftest selection-first-task11-real-command-loop-numeric-argument ()
+  (selection-first-test--with-buffer "abcdefghijklmnop"
+    (selection-first-test--select 1 2)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "M-1 M-0 n")))
+    (should (equal '((0 11 12)) (selection-first-test--triples))))
+  (selection-first-test--with-buffer "a-x-x-x"
+    (selection-first-test--select 1 2)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "M-2 f x")))
+    (should (equal '((0 1 6)) (selection-first-test--triples)))))
 
 (provide 'selection-first-test)
 ;;; selection-first-test.el ends here

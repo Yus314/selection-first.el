@@ -1302,16 +1302,20 @@ except at MAXIMUM where they denote the preceding accessible character."
      (t (user-error "Cannot find from an empty accessible buffer")))))
 
 (defun selection-batch-transform-find-character
-    (snapshot character direction inclusive extend)
+    (snapshot character direction inclusive extend &optional count)
   "Find CHARACTER independently from every directed cursor in SNAPSHOT.
 DIRECTION is `forward' or `backward'.  Skip the current cursor character, as
 pinned Kakoune does.  INCLUDE the target for find semantics; otherwise stop
 before it for till semantics.  Retain source anchors only when EXTEND is
-non-nil.  Signal atomically when any source has no target or results collide."
+non-nil.  COUNT selects the nth target and defaults to one.  Signal atomically
+when any source has no target or results collide."
   (unless (characterp character)
     (user-error "Find target must be exactly one character"))
   (unless (memq direction '(forward backward))
     (user-error "Unknown find direction: %S" direction))
+  (setq count (or count 1))
+  (unless (and (integerp count) (> count 0))
+    (user-error "Character find count must be a positive integer"))
   (selection-batch--assert-readable-snapshot-context snapshot)
   (with-current-buffer (selection-batch-snapshot-buffer snapshot)
     (let* ((minimum (point-min))
@@ -1328,10 +1332,10 @@ non-nil.  Signal atomically when any source has no target or results collide."
                          (if (eq direction 'forward)
                              (progn
                                (goto-char (1+ current))
-                               (when (search-forward needle nil t)
+                               (when (search-forward needle nil t count)
                                  (match-beginning 0)))
                            (goto-char current)
-                           (when (search-backward needle nil t)
+                           (when (search-backward needle nil t count)
                              (match-beginning 0))))))
                  (unless target
                    (user-error

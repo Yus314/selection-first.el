@@ -107,6 +107,31 @@
               :registers (:typed-vector nil) :undo-restores-initial t)
             '("d") '("h") "1.2,1.2" "1.1,1.1" mode-ignored)
            (selection-first-command-golf--task6-case
+            "counted-next-character-10" 'A
+            "Select the tenth character after the directed cursor with one positive count"
+            "abcdefghijklmnop\n"
+            '(:ranges ((source 1 2)) :primary source :mode normal)
+            '(:buffer "abcdefghijklmnop\n" :selections ((11 12))
+              :selected-texts ("k") :direction (forward) :primary-index 0
+              :mode normal :registers (:typed-vector nil)
+              :undo-restores-initial t)
+            '("M-1" "M-0" "n")
+            "Two decimal digit events and one owned motion event are necessary and attained for count ten"
+            '("1" "0" "l") "1.1,1.1" "1.11,1.11"
+            "Pinned Kakoune decimal count 10 plus l directly selects the tenth following character"
+            mode-ignored)
+           (selection-first-command-golf--task6-case
+            "counted-find-forward-2" 'A
+            "Select through the second x after the directed cursor"
+            "a-x-x-x\n" '(:ranges ((source 1 2)) :primary source :mode normal)
+            '(:buffer "a-x-x-x\n" :selections ((1 6)) :selected-texts ("a-x-x")
+              :direction (forward) :primary-index 0 :mode normal
+              :registers (:typed-vector nil) :undo-restores-initial t)
+            '("M-2" "f" "x")
+            "One count digit, one find command, and one target character are necessary and attained"
+            '("2" "f" "x") "1.1,1.1" "1.1,1.5"
+            "Pinned Kakoune count 2 composes with f to select through the second prompted target")
+           (selection-first-command-golf--task6-case
             "find-character-forward" 'A
             "Skip the directed cursor character and select through the next x"
             "a1x2x3\n" '(:ranges ((source 1 2)) :primary source :mode normal)

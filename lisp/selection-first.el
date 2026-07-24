@@ -342,8 +342,17 @@ Each range is (ID ANCHOR CURSOR).  PRIMARY-ID defaults to the first ID."
    (mapcar function
            (append (selection-batch-snapshot-selections snapshot) nil))))
 
-(defun selection-first--char-motion (snapshot direction extend)
-  "Move every SNAPSHOT selection by one char in DIRECTION.
+(defun selection-first--normalize-count (count)
+  "Return COUNT as a supported positive command count.
+Nil means one for direct Lisp callers.  Zero, negative, and malformed counts
+are deliberately unsupported rather than acquiring universal semantics."
+  (setq count (or count 1))
+  (unless (and (integerp count) (> count 0))
+    (user-error "Selection count must be a positive integer"))
+  count)
+
+(defun selection-first--char-motion (snapshot direction extend count)
+  "Move every SNAPSHOT selection by COUNT chars in DIRECTION.
 When EXTEND is non-nil retain each anchor; otherwise select the adjacent char."
   (with-current-buffer (selection-batch-snapshot-buffer snapshot)
     (selection-first--map-selections
@@ -354,36 +363,40 @@ When EXTEND is non-nil retain each anchor; otherwise select the adjacent char."
               anchor target)
          (if extend
              (setq anchor (selection-batch-snapshot-selection-anchor selection)
-                   target (+ cursor direction))
+                   target (+ cursor (* direction count)))
            (if (> direction 0)
-               (setq anchor (selection-batch-selection-end selection)
-                     target (1+ anchor))
-             (setq anchor (selection-batch-selection-beginning selection)
-                   target (1- anchor))))
+               (setq target (+ (selection-batch-selection-end selection) count)
+                     anchor (1- target))
+             (setq target (- (selection-batch-selection-beginning selection) count)
+                   anchor (1+ target))))
          (unless (<= (point-min) target (point-max))
            (user-error "Selection motion reached buffer boundary"))
          (selection-batch-snapshot-selection-create
           :id id :anchor anchor :cursor target))))))
 
-(defun selection-first-forward-char ()
-  "Select the next character for every selection."
-  (interactive)
-  (selection-first--apply-transform #'selection-first--char-motion 1 nil))
+(defun selection-first-forward-char (&optional count)
+  "Select the COUNTth next character for every selection."
+  (interactive "p")
+  (selection-first--apply-transform #'selection-first--char-motion 1 nil
+                                    (selection-first--normalize-count count)))
 
-(defun selection-first-backward-char ()
-  "Select the previous character backward for every selection."
-  (interactive)
-  (selection-first--apply-transform #'selection-first--char-motion -1 nil))
+(defun selection-first-backward-char (&optional count)
+  "Select the COUNTth previous character backward for every selection."
+  (interactive "p")
+  (selection-first--apply-transform #'selection-first--char-motion -1 nil
+                                    (selection-first--normalize-count count)))
 
-(defun selection-first-forward-char-extend ()
-  "Extend every selection cursor forward by one character."
-  (interactive)
-  (selection-first--apply-transform #'selection-first--char-motion 1 t))
+(defun selection-first-forward-char-extend (&optional count)
+  "Extend every selection cursor forward by COUNT characters."
+  (interactive "p")
+  (selection-first--apply-transform #'selection-first--char-motion 1 t
+                                    (selection-first--normalize-count count)))
 
-(defun selection-first-backward-char-extend ()
-  "Extend every selection cursor backward by one character."
-  (interactive)
-  (selection-first--apply-transform #'selection-first--char-motion -1 t))
+(defun selection-first-backward-char-extend (&optional count)
+  "Extend every selection cursor backward by COUNT characters."
+  (interactive "p")
+  (selection-first--apply-transform #'selection-first--char-motion -1 t
+                                    (selection-first--normalize-count count)))
 
 (defun selection-first--word-target (cursor direction)
   "Return word boundary from CURSOR in DIRECTION."
@@ -808,7 +821,8 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
          (candidate
           (selection-batch-transform-find-character
            before (plist-get recipe :character) (plist-get recipe :direction)
-           (plist-get recipe :inclusive) (plist-get recipe :extend)))
+           (plist-get recipe :inclusive) (plist-get recipe :extend)
+           (plist-get recipe :count)))
          (after
           (selection-first--apply-transform-raw
            (lambda (current)
@@ -820,14 +834,15 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
     after))
 
 (defun selection-first--find-character
-    (character direction inclusive extend prompt)
-  "Read or use CHARACTER and apply one find recipe described by other args."
+    (character count direction inclusive extend prompt)
+  "Read or use CHARACTER and apply one counted find recipe described by other args."
   ;; Capture before prompting so context changes during a suspended reader
   ;; cannot silently retarget the operation.
-  (let* ((before (selection-first-current-snapshot))
+  (let* ((count (selection-first--normalize-count count))
+         (before (selection-first-current-snapshot))
          (committed (or character (selection-first--read-character prompt)))
          (recipe (list :character committed :direction direction
-                       :inclusive inclusive :extend extend)))
+                       :inclusive inclusive :extend extend :count count)))
     (selection-first--assert-current-snapshot-context before)
     (when (selection-first--own-session-p)
       (unless (= (selection-batch-snapshot-generation before)
@@ -841,11 +856,11 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
 (defmacro selection-first--define-find-command
     (name direction inclusive extend prompt description)
   "Define NAME as one character-find command with the supplied semantics."
-  `(defun ,name (&optional character)
+  `(defun ,name (&optional character count)
      ,description
-     (interactive)
+     (interactive (list nil (prefix-numeric-value current-prefix-arg)))
      (selection-first--find-character
-      character ',direction ,inclusive ,extend ,prompt)))
+      character count ',direction ,inclusive ,extend ,prompt)))
 
 (selection-first--define-find-command
  selection-first-find-forward forward t nil "Find forward: "

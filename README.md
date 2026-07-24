@@ -71,6 +71,13 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `:` / `M-x` | execute one native key sequence / command |
 | `?` | display the canonical grammar |
 
+Positive counts use Emacs's existing argument entry before the owned command,
+for example `M-1 M-0 n` (tenth next character) or `M-2 f x` (second following
+`x`). Counts are intentionally limited to character move/extend and find/till;
+other command families do not silently acquire count semantics. Zero, negative,
+and malformed counts are rejected. The argument digits are not new modal
+bindings, and no existing binding was reassigned.
+
 ## Design constraints
 
 - One editable text buffer per selection set
@@ -123,12 +130,12 @@ nix flake check path:.
 ```
 
 The command-golf task inventory and pinned Kakoune runner are documented in
-[`docs/command-golf.md`](docs/command-golf.md). At the Task 9 checkpoint the
-inventory contains 82 requirements: 18 contracts are specified/executable and
-64 remain provisional. Task 9 promotes only four direct find/till tasks and one
-prompt-then-repeat task after exact pinned Kakoune execution. Extend variants
-remain tested runtime behavior but are not promoted as additional corpus claims.
-Report mode executes and checks all 18 contracts; strict mode is the
+[`docs/command-golf.md`](docs/command-golf.md). At the Task 11 checkpoint the
+corpus contains 84 cases: 24 contracts are specified/executable and 60 remain
+provisional. Task 11 promotes only counted character-ten and second-find cases
+after exact pinned Kakoune execution. Other initially contemplated count
+families remain unimplemented because no promoted corpus case proves value.
+Report mode executes and checks all 24 contracts; strict mode is the
 intentionally blocked release gate. This is not a parity claim. Neither mode
 loads personal Kakoune configuration.
 
