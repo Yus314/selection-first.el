@@ -2799,6 +2799,103 @@
         (should (equal text (buffer-string)))
         (should (equal before (selection-first-test--selection-state)))))))
 
+(ert-deftest selection-first-task8-grammar-help-and-dogfood-slots ()
+  (dolist (entry '(("h" selection-first-line-beginning)
+                   ("H" selection-first-line-beginning-extend)
+                   ("e" selection-first-line-end)
+                   ("E" selection-first-line-end-extend)
+                   ("v" selection-first-whole-line)
+                   ("V" selection-first-whole-line-with-newline)
+                   ("%" selection-first-whole-buffer)
+                   ("M-;" selection-first-collapse-cursors)
+                   ("M-m" selection-first-merge-contiguous)
+                   ("," selection-first-keep-primary)
+                   ("M-," selection-first-drop-primary)))
+    (should (eq (lookup-key selection-first-normal-map (kbd (car entry)))
+                (cadr entry))))
+  (with-temp-buffer
+    (let ((standard-output (current-buffer)))
+      (selection-first--print-help)
+      (dolist (description '("logical line beginning" "including newline"
+                             "accessible buffer" "directed cursors"
+                             "Keep only primary" "Drop primary"))
+        (should (string-match-p description (buffer-string)))))))
+
+(ert-deftest selection-first-task8-line-shapes-singleton-plural-and-unicode ()
+  (selection-first-test--with-buffer "αβ\nlast"
+    (selection-first-test--select 2 2)
+    (selection-first-line-beginning)
+    (should (equal '((0 2 1)) (selection-first-test--triples)))
+    (selection-first-selection-undo)
+    (selection-first-line-end-extend)
+    (should (equal '((0 2 3)) (selection-first-test--triples)))
+    (selection-first-whole-line-with-newline)
+    (should (equal '((0 1 4)) (selection-first-test--triples)))
+    (should (= 2 (length selection-first--selection-history))))
+  (selection-first-test--with-buffer "aa\nbb"
+    (selection-first-install-ranges '((a 1 2) (b 6 4)) 'b)
+    (selection-first-whole-line)
+    (should (equal '((a 1 3) (b 6 4)) (selection-first-test--triples)))
+    (should (eq 'b (selection-batch-snapshot-primary-id
+                    (selection-first-current-snapshot))))))
+
+(ert-deftest selection-first-task8-whole-buffer-obeys-narrowing-and-direction ()
+  (selection-first-test--with-buffer "xx\nαβ\nzz"
+    (narrow-to-region 4 7)
+    (selection-first-install-ranges '((a 5 4) (b 6 7)) 'a)
+    (selection-first-whole-buffer)
+    (should-not (selection-batch-active-p))
+    (should (equal '((0 7 4)) (selection-first-test--triples)))
+    (should (= 1 (length selection-first--selection-history)))))
+
+(ert-deftest selection-first-task8-collapse-duplicate-and-sole-drop-are-atomic ()
+  (selection-first-test--with-buffer "abcdef"
+    (selection-first-install-ranges '((a 1 3) (b 5 3) (c 6 7)) 'b)
+    (selection-first-reverse)
+    (selection-first-reverse)
+    (let ((before (selection-first-test--selection-state)))
+      (should-error (selection-first-collapse-cursors) :type 'user-error)
+      (should (equal before (selection-first-test--selection-state)))))
+  (selection-first-test--with-buffer "abc"
+    (selection-first-test--select 1 2)
+    (selection-first-reverse)
+    (let ((before (selection-first-test--selection-state)))
+      (should-error (selection-first-drop-primary) :type 'user-error)
+      (should (equal before (selection-first-test--selection-state))))))
+
+(ert-deftest selection-first-task8-primary-and-contiguous-transforms ()
+  (selection-first-test--with-buffer "abcdef"
+    (selection-first-install-ranges '((a 1 3) (b 3 5) (c 5 7)) 'c)
+    (selection-first-merge-contiguous)
+    (should (equal '((0 1 7)) (selection-first-test--triples)))
+    (selection-first-selection-undo)
+    (selection-first-drop-primary)
+    (should (equal '((a 1 3) (b 3 5)) (selection-first-test--triples)))
+    (should (eq 'a (selection-batch-snapshot-primary-id
+                    (selection-first-current-snapshot))))
+    (selection-first-keep-primary)
+    (should-not (selection-batch-active-p))
+    (should (equal '((0 1 3)) (selection-first-test--triples)))))
+
+(ert-deftest selection-first-task8-real-command-loop-dispatch ()
+  (dolist (case '(("h" ((0 2 1)))
+                  ("e" ((0 2 3)))
+                  ("v" ((0 1 3)))
+                  ("V" ((0 1 4)))
+                  ("%" ((0 1 8)))))
+    (selection-first-test--with-buffer "αβ\nlast"
+      (selection-first-test--select 2 2)
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (execute-kbd-macro (kbd (car case))))
+      (should (equal (cadr case) (selection-first-test--triples)))))
+  (selection-first-test--with-buffer "abcdef"
+    (selection-first-install-ranges '((a 1 2) (b 4 3)) 'a)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "M-;")))
+    (should (equal '((a 2 2) (b 3 3)) (selection-first-test--triples)))))
+
 (ert-deftest selection-first-canonical-grammar-is-unique-and-prefix-consistent ()
   (let ((entries selection-first--grammar) seen)
     (dolist (entry entries)

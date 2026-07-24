@@ -546,6 +546,65 @@ each anchor; otherwise install an empty caret at each target."
   (interactive)
   (selection-first--apply-transform #'selection-batch-transform-merge))
 
+(defun selection-first-line-beginning ()
+  "Select from every directed cursor to its logical line beginning."
+  (interactive)
+  (selection-first--apply-transform
+   #'selection-batch-transform-line-boundary 'beginning nil))
+
+(defun selection-first-line-beginning-extend ()
+  "Extend every selection cursor to its logical line beginning."
+  (interactive)
+  (selection-first--apply-transform
+   #'selection-batch-transform-line-boundary 'beginning t))
+
+(defun selection-first-line-end ()
+  "Select from every directed cursor to its logical line end."
+  (interactive)
+  (selection-first--apply-transform
+   #'selection-batch-transform-line-boundary 'end nil))
+
+(defun selection-first-line-end-extend ()
+  "Extend every selection cursor to its logical line end."
+  (interactive)
+  (selection-first--apply-transform
+   #'selection-batch-transform-line-boundary 'end t))
+
+(defun selection-first-whole-line ()
+  "Select each whole logical line excluding its newline."
+  (interactive)
+  (selection-first--apply-transform #'selection-batch-transform-whole-lines nil))
+
+(defun selection-first-whole-line-with-newline ()
+  "Select each whole logical line including newline when present."
+  (interactive)
+  (selection-first--apply-transform #'selection-batch-transform-whole-lines t))
+
+(defun selection-first-whole-buffer ()
+  "Select the accessible buffer while preserving primary direction."
+  (interactive)
+  (selection-first--apply-transform #'selection-batch-transform-whole-buffer))
+
+(defun selection-first-collapse-cursors ()
+  "Collapse all selections to unique directed cursors."
+  (interactive)
+  (selection-first--apply-transform #'selection-batch-transform-collapse-cursors))
+
+(defun selection-first-merge-contiguous ()
+  "Merge overlapping or contiguous selections."
+  (interactive)
+  (selection-first--apply-transform #'selection-batch-transform-merge-contiguous))
+
+(defun selection-first-keep-primary ()
+  "Keep only primary selection."
+  (interactive)
+  (selection-first--apply-transform #'selection-batch-transform-keep-primary))
+
+(defun selection-first-drop-primary ()
+  "Drop primary selection and choose its next logical successor with wrap."
+  (interactive)
+  (selection-first--apply-transform #'selection-batch-transform-drop-primary))
+
 (defun selection-first--rotate-primary (backward)
   "Rotate the plural primary, BACKWARD when non-nil; leave singleton state alone."
   (let ((snapshot (selection-first-current-snapshot)))
@@ -1141,9 +1200,20 @@ invoke or replay `self-insert-command'."
     ("S" selection-first-next-line-extend "Extend" "Extend to next logical line")
     ("b" selection-first-backward-word "Move" "Select to previous word boundary")
     ("w" selection-first-forward-word "Move" "Select to next word boundary")
+    ("h" selection-first-line-beginning "Move" "Select to logical line beginning")
+    ("H" selection-first-line-beginning-extend "Extend" "Extend to logical line beginning")
+    ("e" selection-first-line-end "Move" "Select to logical line end")
+    ("E" selection-first-line-end-extend "Extend" "Extend to logical line end")
+    ("v" selection-first-whole-line "Selection" "Select whole logical line")
+    ("V" selection-first-whole-line-with-newline "Selection" "Select whole line including newline")
+    ("%" selection-first-whole-buffer "Selection" "Select accessible buffer")
+    ("M-;" selection-first-collapse-cursors "Selection" "Collapse to directed cursors")
+    ("," selection-first-keep-primary "Selection" "Keep only primary selection")
+    ("M-," selection-first-drop-primary "Selection" "Drop primary selection")
     ("g" selection-first-gather-regexp "Gather" "Gather regexp matches in accessible text")
     ("l" selection-first-split-lines "Selection" "Split selections into logical lines")
     ("m" selection-first-merge-overlapping "Selection" "Merge overlapping selections")
+    ("M-m" selection-first-merge-contiguous "Selection" "Merge overlapping or contiguous selections")
     (";" selection-first-reverse "Selection" "Reverse anchor and cursor")
     ("]" selection-first-primary-next "Selection" "Next primary (wrap)")
     ("[" selection-first-primary-previous "Selection" "Previous primary (wrap)")
