@@ -961,5 +961,42 @@
       (should (equal new-register (cdr (assq 'selection-batch-register seen))))
       (should (equal new-recipe (cdr (assq 'selection-batch-last-recipe seen)))))))
 
+(ert-deftest selection-batch-typed-repeat-recipe-schema-is-defensive ()
+  (let* ((arguments (vector (list 'string (copy-sequence "x"))))
+         (shape (list :input 'any :result 'carets))
+         (recipe (selection-batch-recipe-create
+                  :operator 'insert :arguments arguments :count 2
+                  :cardinality-policy 'broadcast :selection-shape shape
+                  :result-policy 'caret :adapter-id 'selection-first-typing)))
+    (setf (cadr (aref arguments 0)) "mutated")
+    (setf (plist-get shape :input) 'mutated)
+    (should (eq 'insert (selection-batch-recipe-operator recipe)))
+    (should (= 2 (selection-batch-recipe-count recipe)))
+    (should (equal '[(string "x")] (selection-batch-recipe-arguments recipe)))
+    (should (equal '(:input any :result carets)
+                   (selection-batch-recipe-selection-shape recipe)))
+    (let ((returned (selection-batch-recipe-arguments recipe)))
+      (setf (cadr (aref returned 0)) "also-mutated")
+      (should (equal '[(string "x")]
+                     (selection-batch-recipe-arguments recipe))))))
+
+(ert-deftest selection-batch-typed-repeat-recipe-rejects-live-position-state ()
+  (with-temp-buffer
+    (let ((marker (copy-marker (point-min))))
+      (unwind-protect
+          (let ((overlay (make-overlay (point-min) (point-min))))
+            (unwind-protect
+                (dolist (slot `((:arguments [,marker])
+                                (:arguments [,(current-buffer)])
+                                (:arguments [,overlay])
+                                (:arguments [,(lambda () nil)])
+                                (:selection-shape (:marker ,marker))))
+                  (should-error
+                   (apply #'selection-batch-recipe-create
+                          (append (list :operator 'insert :count 1) slot))
+                   :type 'user-error))
+              (delete-overlay overlay)))
+        (set-marker marker nil)))))
+
 (provide 'selection-batch-plan-test)
 ;;; selection-batch-plan-test.el ends here

@@ -42,16 +42,74 @@
 (cl-defstruct (selection-first--typing-episode
                (:constructor selection-first--typing-episode-create))
   "Frontend ownership of one user-visible typing undo unit."
-  owner kind handle initial-tick changed finalized undo-limits)
+  owner kind handle initial-tick changed finalized undo-limits
+  intents before-change repeatable)
 
 (defvar-local selection-first--typing-episode nil
   "The live frontend typing episode, or nil.")
+
+(defvar-local selection-first--last-repeat-recipe nil
+  "Last successfully committed typed semantic repeat recipe.")
+
+(defvar selection-first--intent-recording-inhibit nil
+  "Dynamically non-nil while a typed plan records its intent explicitly.")
+
+(defun selection-first--episode-add-intent (intent)
+  "Append one normalized position-free INTENT to the live typing episode."
+  (when selection-first--typing-episode
+    (setf (selection-first--typing-episode-intents
+           selection-first--typing-episode)
+          (append (selection-first--typing-episode-intents
+                   selection-first--typing-episode)
+                  (list (selection-batch--plan-copy-value intent))))))
+
+(defun selection-first--typing-before-change (beginning end)
+  "Capture native change bounds BEGINNING and END without retaining positions."
+  (unless selection-first--intent-recording-inhibit
+    (when selection-first--typing-episode
+      (setf (selection-first--typing-episode-before-change
+             selection-first--typing-episode)
+            (list beginning end (point))))))
+
+(defun selection-first--typing-after-change (beginning end old-length)
+  "Convert one committed native change into a position-free typed intent."
+  (unless selection-first--intent-recording-inhibit
+    (when-let* ((episode selection-first--typing-episode)
+                (before (selection-first--typing-episode-before-change episode)))
+      (pcase-let ((`(,old-beginning ,old-end ,old-point) before))
+        (setf (selection-first--typing-episode-before-change episode) nil)
+        (cond
+         ((and (= old-length 0) (> end beginning))
+          (let ((text (buffer-substring beginning end)))
+            (selection-first--episode-add-intent
+             (if (equal text "\n") '(newline) (list 'string text)))))
+         ((and (> old-length 0) (= beginning end))
+          (cond
+           ((= old-end old-point)
+            (selection-first--episode-add-intent
+             (list 'backward-delete old-length)))
+           ((= old-beginning old-point)
+            (selection-first--episode-add-intent
+             (list 'forward-delete old-length)))
+           (t (setf (selection-first--typing-episode-repeatable episode) nil))))
+         (t (setf (selection-first--typing-episode-repeatable episode) nil)))
+        (selection-first--note-typing-success)))))
+
+(defun selection-first--install-typing-hooks ()
+  "Install buffer-local native intent capture for the live episode."
+  (add-hook 'before-change-functions #'selection-first--typing-before-change nil t)
+  (add-hook 'after-change-functions #'selection-first--typing-after-change nil t))
+
+(defun selection-first--remove-typing-hooks ()
+  "Remove buffer-local native intent capture hooks."
+  (remove-hook 'before-change-functions #'selection-first--typing-before-change t)
+  (remove-hook 'after-change-functions #'selection-first--typing-after-change t))
 
 (defun selection-first--begin-typing-episode (kind)
   "Begin a KIND typing episode in the current buffer.
 The prepared change-group handle remains inactive across command iterations."
   (when selection-first--typing-episode
-    (selection-first--finalize-typing-episode))
+    (selection-first--discard-typing-episode selection-first--typing-episode))
   (let ((limits
          (mapcar (lambda (symbol)
                    (list symbol (local-variable-p symbol) (symbol-value symbol)))
@@ -61,6 +119,7 @@ The prepared change-group handle remains inactive across command iterations."
             :owner (current-buffer) :kind kind
             :handle (prepare-change-group)
             :initial-tick (buffer-chars-modified-tick)
+            :intents nil :repeatable t
             :undo-limits limits)))
       (condition-case err
           (progn
@@ -71,7 +130,8 @@ The prepared change-group handle remains inactive across command iterations."
             (setq-local undo-limit most-positive-fixnum)
             (setq-local undo-strong-limit most-positive-fixnum)
             (setq-local undo-outer-limit nil)
-            (setq selection-first--typing-episode episode))
+            (setq selection-first--typing-episode episode)
+            (selection-first--install-typing-hooks))
         ((error quit)
          (selection-first--restore-typing-undo-limits episode)
          (signal (car err) (cdr err)))))))
@@ -84,11 +144,20 @@ The prepared change-group handle remains inactive across command iterations."
       (unless local-p (kill-local-variable symbol)))))
 
 (defun selection-first--discard-typing-episode (episode)
-  "Discard uncommitted EPISODE bookkeeping without changing undo records."
+  "Finish EPISODE's undo unit but discard its pending repeat publication."
   (when (and episode (eq selection-first--typing-episode episode))
-    (setf (selection-first--typing-episode-finalized episode) t)
-    (selection-first--restore-typing-undo-limits episode)
-    (setq selection-first--typing-episode nil)))
+    (unwind-protect
+        (when (and (eq (selection-first--typing-episode-owner episode)
+                       (current-buffer))
+                   (or (selection-first--typing-episode-changed episode)
+                       (/= (selection-first--typing-episode-initial-tick episode)
+                           (buffer-chars-modified-tick))))
+          (undo-amalgamate-change-group
+           (selection-first--typing-episode-handle episode)))
+      (setf (selection-first--typing-episode-finalized episode) t)
+      (selection-first--remove-typing-hooks)
+      (selection-first--restore-typing-undo-limits episode)
+      (setq selection-first--typing-episode nil))))
 
 (defun selection-first--note-typing-success ()
   "Record one successfully committed text intent in the live episode."
@@ -99,8 +168,34 @@ The prepared change-group handle remains inactive across command iterations."
     (setf (selection-first--typing-episode-changed
            selection-first--typing-episode) t)))
 
+(defun selection-first--typing-episode-recipe (episode)
+  "Return EPISODE's publishable typed recipe, or nil for no semantic edit."
+  (when (and (selection-first--typing-episode-repeatable episode)
+             (selection-first--typing-episode-changed episode)
+             (or (selection-first--typing-episode-intents episode)
+                 (eq (selection-first--typing-episode-kind episode) 'change)))
+    (selection-batch-recipe-create
+     :operator (selection-first--typing-episode-kind episode)
+     :arguments (vconcat (selection-first--typing-episode-intents episode))
+     :count 1 :cardinality-policy 'broadcast
+     :selection-shape '(:input any :result carets)
+     :result-policy 'caret :adapter-id 'selection-first-typing)))
+
+(defun selection-first--commit-central-recipe (recipe)
+  "Publish a defensive copy of RECIPE and reject hostile watcher mutation."
+  (let* ((expected (selection-batch--plan-copy-value recipe))
+         (publication (selection-batch--plan-copy-value expected)))
+    (setq selection-first--last-repeat-recipe publication)
+    (unless (equal selection-first--last-repeat-recipe expected)
+      (error "A variable watcher mutated selection-first repeat state"))))
+
+(defun selection-first--restore-central-recipe (recipe)
+  "Restore copied RECIPE without allowing watchers to corrupt compensation."
+  (selection-batch--restore-watched-global
+   'selection-first--last-repeat-recipe recipe))
+
 (defun selection-first--finalize-typing-episode ()
-  "Idempotently finish the current buffer's typing undo episode."
+  "Idempotently finish and, after commit, publish the current typing episode."
   (let ((episode selection-first--typing-episode))
     (when (and episode
                (not (selection-first--typing-episode-finalized episode)))
@@ -111,21 +206,33 @@ The prepared change-group handle remains inactive across command iterations."
                          (/= (selection-first--typing-episode-initial-tick episode)
                              (buffer-chars-modified-tick))))
             (undo-amalgamate-change-group
-             (selection-first--typing-episode-handle episode)))
+             (selection-first--typing-episode-handle episode))
+            ;; Publication is deliberately after the undo/operation commit.
+            (when-let* ((recipe (selection-first--typing-episode-recipe episode)))
+              (let ((old (selection-batch--plan-copy-value
+                          selection-first--last-repeat-recipe)))
+                (condition-case err
+                    (selection-first--commit-central-recipe recipe)
+                  ((error quit)
+                   (selection-first--restore-central-recipe old)
+                   (signal (car err) (cdr err)))))))
         (setf (selection-first--typing-episode-finalized episode) t)
+        (selection-first--remove-typing-hooks)
         (selection-first--restore-typing-undo-limits episode)
         (when (eq selection-first--typing-episode episode)
           (setq selection-first--typing-episode nil))))))
 
 (defun selection-first--fail-closed-typing-exit (state &optional collapse)
-  "Finalize typing, optionally COLLAPSE the owned backend, and enter STATE.
+  "Discard pending typing, optionally COLLAPSE the backend, and enter STATE.
 Teardown continues after an `error' or `quit' and then re-signals the first
 condition."
   (let (first-error)
     (cl-labels ((attempt (function)
                   (condition-case err (funcall function)
                     ((error quit) (unless first-error (setq first-error err))))))
-      (attempt #'selection-first--finalize-typing-episode)
+      (attempt (lambda ()
+                 (selection-first--discard-typing-episode
+                  selection-first--typing-episode)))
       (when collapse
         (attempt (lambda ()
                    (when (selection-first--own-session-p)
@@ -184,7 +291,8 @@ A live typing episode may coexist only with `insert' or `batch-insert'."
   (unwind-protect
       (when (and selection-first--typing-episode
                  (not (memq state '(insert batch-insert))))
-        (selection-first--finalize-typing-episode))
+        (selection-first--discard-typing-episode
+         selection-first--typing-episode))
     (unless (eq state 'batch-insert)
       (setq selection-first--batch-insert-fingerprint nil))
     (setq selection-first--state state
@@ -697,24 +805,43 @@ each anchor; otherwise install an empty caret at each target."
        (selection-batch-snapshot-primary-id saved)))
     target)))
 
+(defun selection-first--publish-batch-recipe ()
+  "Publish the backend's committed recipe through the central typed contract."
+  (when (selection-batch-recipe-p selection-batch-last-recipe)
+    (selection-first--commit-central-recipe selection-batch-last-recipe)))
+
 (defun selection-first--call-batch-command
     (command &optional demote-single history-barrier)
-  "Materialize the set, call COMMAND, and optionally DEMOTE-SINGLE.
-Clear selection-only history after success when HISTORY-BARRIER is non-nil."
-  (let ((created (not (selection-first--own-session-p))))
+  "Materialize the set and call COMMAND in the frontend transaction boundary.
+Optionally DEMOTE-SINGLE.  Clear selection history on a HISTORY-BARRIER."
+  (let ((created (not (selection-first--own-session-p)))
+        (old-central (selection-batch--plan-copy-value
+                      selection-first--last-repeat-recipe))
+        (old-history (copy-tree selection-first--selection-history))
+        (old-redo (copy-tree selection-first--selection-redo)))
     (selection-first--materialize-session)
-    (condition-case err
-        (prog1 (funcall command)
-          (when history-barrier
-            (selection-first--clear-selection-history))
-          (when (and demote-single
-                     (selection-first--own-session-p)
-                     (= 1 (selection-batch-count)))
-            (selection-batch-collapse)))
-      ((error quit)
-       (when (and created (selection-first--own-session-p))
-         (selection-batch-collapse))
-       (signal (car err) (cdr err))))))
+    (let ((selection-batch--plan-transaction-participants
+           (cons
+            (cons
+             (lambda ()
+               (selection-first--publish-batch-recipe)
+               (when history-barrier
+                 (selection-first--clear-selection-history)))
+             (lambda ()
+               (selection-first--restore-central-recipe old-central)
+               (setq selection-first--selection-history old-history
+                     selection-first--selection-redo old-redo)))
+            selection-batch--plan-transaction-participants)))
+      (condition-case err
+          (prog1 (funcall command)
+            (when (and demote-single
+                       (selection-first--own-session-p)
+                       (= 1 (selection-batch-count)))
+              (selection-batch-collapse)))
+        ((error quit)
+         (when (and created (selection-first--own-session-p))
+           (selection-batch-collapse))
+         (signal (car err) (cdr err)))))))
 
 (defun selection-first-copy ()
   "Copy the current set into the typed vector register."
@@ -750,7 +877,8 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
     (selection-first--begin-typing-episode 'change)
     (condition-case err
         (progn
-          (selection-batch-change-to-carets)
+          (let ((selection-first--intent-recording-inhibit t))
+            (selection-batch-change-to-carets))
           ;; Past this edge, backend text and recipe state committed even if a
           ;; subsequent frontend transition fails.
           (setq committed t)
@@ -777,11 +905,8 @@ Clear selection-only history after success when HISTORY-BARRIER is non-nil."
              ((error quit) nil))
          ;; The backend compensated before the commit edge.  Restore episode
          ;; bookkeeping without touching undo records.
-         (when selection-first--typing-episode
-           (let ((episode selection-first--typing-episode))
-             (setf (selection-first--typing-episode-finalized episode) t)
-             (selection-first--restore-typing-undo-limits episode)
-             (setq selection-first--typing-episode nil)))
+         (selection-first--discard-typing-episode
+          selection-first--typing-episode)
          (when (and created (selection-first--own-session-p))
            (selection-batch-collapse))
          (selection-first--set-state 'normal))
@@ -956,19 +1081,160 @@ set still owns the buffer unchanged."
   (selection-first--call-batch-command
    (lambda () (selection-batch-insert-after string)) t t))
 
-(defun selection-first--recipe-text-changing-p ()
-  "Return non-nil when the current semantic recipe can change buffer text."
-  (and (selection-batch-recipe-p selection-batch-last-recipe)
-       (memq (selection-batch-recipe-operator selection-batch-last-recipe)
-             '(delete change replace uppercase lowercase capitalize
-               insert-before insert-after paste))))
+(defun selection-first--typing-span (selection kind intents count)
+  "Return (RANGE REPLACEMENT) for SELECTION after typed INTENTS COUNT times."
+  (let* ((base-beginning (selection-batch-selection-beginning selection))
+         (base-end (selection-batch-selection-end selection))
+         (target (pcase kind
+                   ('insert (selection-batch-snapshot-selection-cursor selection))
+                   ('append (selection-batch-snapshot-selection-anchor selection))
+                   ('change base-beginning)
+                   (_ (user-error "Unsupported typing recipe kind: %S" kind))))
+         (left (if (eq kind 'change) base-beginning target))
+         (right (if (eq kind 'change) base-end target))
+         (payload "")
+         (cursor 0))
+    (dotimes (_ count)
+      (dolist (intent (append intents nil))
+        (pcase intent
+          (`(string ,text)
+           (unless (stringp text)
+             (user-error "Typing string intent has invalid payload"))
+           (setq payload (concat (substring payload 0 cursor) text
+                                 (substring payload cursor))
+                 cursor (+ cursor (length text))))
+          (`(newline)
+           (setq payload (concat (substring payload 0 cursor) "\n"
+                                 (substring payload cursor))
+                 cursor (1+ cursor)))
+          (`(backward-delete ,amount)
+           (unless (and (integerp amount) (> amount 0))
+             (user-error "Typing delete count must be positive"))
+           (dotimes (_ amount)
+             (if (> cursor 0)
+                 (setq payload (concat (substring payload 0 (1- cursor))
+                                       (substring payload cursor))
+                       cursor (1- cursor))
+               (cl-decf left))))
+          (`(forward-delete ,amount)
+           (unless (and (integerp amount) (> amount 0))
+             (user-error "Typing delete count must be positive"))
+           (dotimes (_ amount)
+             (if (< cursor (length payload))
+                 (setq payload (concat (substring payload 0 cursor)
+                                       (substring payload (1+ cursor))))
+               (cl-incf right))))
+          (_ (user-error "Unsupported typing intent: %S" intent)))))
+    (unless (and (<= (point-min) left) (<= left right) (<= right (point-max)))
+      (user-error "Repeated typing intent reached the accessible boundary"))
+    (list
+     (selection-batch-snapshot-selection-create
+      :id (selection-batch-snapshot-selection-id selection)
+      :anchor left :cursor right)
+     payload cursor)))
+
+(defun selection-first--typing-plan (source recipe)
+  "Build one immutable typed plan by replanning RECIPE against SOURCE."
+  (unless (and (eq (selection-batch-recipe-adapter-id recipe)
+                   'selection-first-typing)
+               (eq (selection-batch-recipe-cardinality-policy recipe) 'broadcast)
+               (equal (selection-batch-recipe-selection-shape recipe)
+                      '(:input any :result carets)))
+    (user-error "Typing repeat recipe contract is incompatible"))
+  (let* ((kind (selection-batch-recipe-operator recipe))
+         (intents (selection-batch-recipe-arguments recipe))
+         (count (selection-batch-recipe-count recipe))
+         (sources (append (selection-batch-snapshot-selections source) nil))
+         (spans (mapcar (lambda (selection)
+                          (selection-first--typing-span
+                           selection kind intents count))
+                        sources))
+         (ranges (mapcar #'car spans))
+         (replacements (mapcar #'cadr spans))
+         (entries
+          (cl-loop for range in ranges for replacement in replacements
+                   for index from 0
+                   collect (list range index
+                                 (selection-batch-selection-beginning range)
+                                 (selection-batch-selection-end range)
+                                 replacement t)))
+         (selected-results
+          (selection-batch--operator-entry-results entries 'select))
+         (results
+          (cl-loop for result in selected-results
+                   for span in spans
+                   collect
+                   (let ((position (+ (selection-batch-selection-beginning result)
+                                      (nth 2 span))))
+                     (selection-batch-snapshot-selection-create
+                      :id (selection-batch-snapshot-selection-id result)
+                      :anchor position :cursor position))))
+         edits)
+    (setq edits
+          (cl-loop for range in ranges for replacement in replacements
+                   for result in results for index from 0
+                   collect
+                   (selection-batch-edit-create
+                    :selection-id (selection-batch-snapshot-selection-id range)
+                    :logical-index index
+                    :beginning (selection-batch-selection-beginning range)
+                    :end (selection-batch-selection-end range)
+                    :replacement replacement :result result :tie-break index)))
+    (selection-batch--operator-plan
+     source edits results (selection-batch-snapshot-primary-id source) recipe)))
+
+(defun selection-first--repeat-fixed-recipe (recipe)
+  "Apply fixed backend RECIPE once against the current selection snapshot."
+  (selection-first--call-batch-command
+   (lambda ()
+     (selection-batch-apply-plan
+      (selection-batch--plan-from-recipe
+       (selection-batch-current-snapshot) recipe)))
+   t (selection-first--recipe-text-changing-p recipe)))
+
+(defun selection-first--repeat-typing-recipe (recipe)
+  "Apply typed episode RECIPE as one atomic plan against the current snapshot."
+  ;; Plan before singleton materialization so precondition failures are exact
+  ;; frontend no-ops (including point/mark and selection history).
+  (let* ((created (not (selection-first--own-session-p)))
+         (source (selection-first-current-snapshot))
+         (plan (selection-first--typing-plan source recipe)))
+    (selection-first--materialize-session)
+    (condition-case err
+        (progn
+          (let ((selection-first--intent-recording-inhibit t))
+            (selection-batch-apply-plan plan))
+          (selection-first--clear-selection-history)
+          (when (and (selection-first--own-session-p)
+                     (= 1 (selection-batch-count)))
+            (selection-batch-collapse)))
+      ((error quit)
+       (when (and created (selection-first--own-session-p))
+         (selection-batch-collapse))
+       (signal (car err) (cdr err))))))
+
+(defun selection-first--recipe-text-changing-p (&optional recipe)
+  "Return non-nil when typed RECIPE can change buffer text."
+  (setq recipe (or recipe selection-first--last-repeat-recipe))
+  (and (selection-batch-recipe-p recipe)
+       (or (eq (selection-batch-recipe-adapter-id recipe)
+               'selection-first-typing)
+           (memq (selection-batch-recipe-operator recipe)
+                 '(delete change replace uppercase lowercase capitalize
+                   insert-before insert-after paste)))))
 
 (defun selection-first-repeat ()
-  "Repeat the last semantic selection recipe against the current set."
+  "Repeat the last typed semantic recipe once against the current snapshot."
   (interactive)
-  (let ((history-barrier (selection-first--recipe-text-changing-p)))
-    (selection-first--call-batch-command
-     #'selection-batch-repeat t history-barrier)))
+  (unless (selection-batch-recipe-p selection-first--last-repeat-recipe)
+    (user-error "There is no typed semantic repeat recipe"))
+  (let ((recipe (selection-batch--plan-copy-value
+                 selection-first--last-repeat-recipe)))
+    (pcase (selection-batch-recipe-adapter-id recipe)
+      ('selection-first-typing (selection-first--repeat-typing-recipe recipe))
+      ('selection-batch-fixed (selection-first--repeat-fixed-recipe recipe))
+      (_ (user-error "Unsupported typed repeat adapter: %S"
+                     (selection-batch-recipe-adapter-id recipe))))))
 
 (defun selection-first-replace (string)
   "Replace every current selection with STRING."
@@ -1135,7 +1401,7 @@ Use each selection's cursor endpoint when CURSOR-P, otherwise its anchor."
   "Return the current batch-insert snapshot or reject invalid frontend state."
   (unless (and (eq selection-first--state 'batch-insert)
                (selection-first--own-session-p))
-    (selection-first--finalize-typing-episode)
+    (selection-first--discard-typing-episode selection-first--typing-episode)
     (selection-first--set-state 'normal)
     (user-error "No plural batch-insert session is active"))
   (unless (equal selection-first--batch-insert-fingerprint
@@ -1144,10 +1410,11 @@ Use each selection's cursor endpoint when CURSOR-P, otherwise its anchor."
     (user-error "Batch-insert ownership changed outside an intent"))
   (selection-batch-current-snapshot))
 
-(defun selection-first--batch-record-success (snapshot)
-  "Record ownership after a successful intent returning SNAPSHOT."
+(defun selection-first--batch-record-success (snapshot &optional intent)
+  "Record ownership after a successful typed INTENT returning SNAPSHOT."
   (setq selection-first--batch-insert-fingerprint
         (selection-first--batch-fingerprint))
+  (when intent (selection-first--episode-add-intent intent))
   (selection-first--note-typing-success)
   snapshot)
 
@@ -1159,8 +1426,10 @@ invoke or replay `self-insert-command'."
   (let ((source (selection-first--require-batch-insert)))
     (condition-case err
         (prog1 (selection-first--batch-record-success
-                (selection-batch-apply-plan
-                 (selection-batch--plan-caret-insert source string)))
+                (let ((selection-first--intent-recording-inhibit t))
+                  (selection-batch-apply-plan
+                   (selection-batch--plan-caret-insert source string)))
+                (if (equal string "\n") '(newline) (list 'string string)))
           (selection-first--clear-selection-history))
       ((error quit)
        (if (and (eq selection-first--state 'batch-insert)
@@ -1169,7 +1438,8 @@ invoke or replay `self-insert-command'."
            ;; though it restored the owned session and all buffer contents.
            (setq selection-first--batch-insert-fingerprint
                  (selection-first--batch-fingerprint))
-         (selection-first--finalize-typing-episode)
+         (selection-first--discard-typing-episode
+          selection-first--typing-episode)
          (selection-first--set-state 'normal))
        (signal (car err) (cdr err))))))
 
@@ -1222,12 +1492,15 @@ invoke or replay `self-insert-command'."
   (interactive)
   (condition-case err
       (selection-first--batch-record-success
-       (selection-batch-apply-plan
-        (selection-first--batch-delete-plan
-         (selection-first--require-batch-insert) nil)))
+       (let ((selection-first--intent-recording-inhibit t))
+         (selection-batch-apply-plan
+          (selection-first--batch-delete-plan
+           (selection-first--require-batch-insert) nil)))
+       '(backward-delete 1))
     ((error quit)
      (unless (selection-first--own-session-p)
-       (selection-first--finalize-typing-episode)
+       (selection-first--discard-typing-episode
+        selection-first--typing-episode)
        (selection-first--set-state 'normal))
      (signal (car err) (cdr err)))))
 
@@ -1236,12 +1509,15 @@ invoke or replay `self-insert-command'."
   (interactive)
   (condition-case err
       (selection-first--batch-record-success
-       (selection-batch-apply-plan
-        (selection-first--batch-delete-plan
-         (selection-first--require-batch-insert) t)))
+       (let ((selection-first--intent-recording-inhibit t))
+         (selection-batch-apply-plan
+          (selection-first--batch-delete-plan
+           (selection-first--require-batch-insert) t)))
+       '(forward-delete 1))
     ((error quit)
      (unless (selection-first--own-session-p)
-       (selection-first--finalize-typing-episode)
+       (selection-first--discard-typing-episode
+        selection-first--typing-episode)
        (selection-first--set-state 'normal))
      (signal (car err) (cdr err)))))
 
@@ -1257,6 +1533,13 @@ invoke or replay `self-insert-command'."
        (selection-first--fail-closed-typing-exit 'normal t)
        (signal (car err) (cdr err))))))
 
+(defun selection-first-abort-batch-insert ()
+  "Abandon batch insertion intent while preserving already committed text."
+  (interactive)
+  (when (eq selection-first--state 'batch-insert)
+    (selection-first--discard-typing-episode selection-first--typing-episode)
+    (selection-first--set-state 'normal)))
+
 (defun selection-first-exit-insert ()
   "Leave native insert state and import point as a singleton caret."
   (interactive)
@@ -1269,6 +1552,14 @@ invoke or replay `self-insert-command'."
       ((error quit)
        (selection-first--fail-closed-typing-exit 'normal t)
        (signal (car err) (cdr err))))))
+
+(defun selection-first-abort-insert ()
+  "Abandon native insertion intent while preserving already committed text."
+  (interactive)
+  (when (eq selection-first--state 'insert)
+    (deactivate-mark)
+    (selection-first--discard-typing-episode selection-first--typing-episode)
+    (selection-first--set-state 'normal)))
 
 (defun selection-first-collapse ()
   "Collapse a plural set to its primary native region."
@@ -1440,6 +1731,7 @@ invoke or replay `self-insert-command'."
                   selection-first-batch-newline
                   selection-first-batch-delete-backward
                   selection-first-batch-delete-forward
+                  selection-first-abort-batch-insert
                   selection-first-exit-batch-insert)))
 
 (defun selection-first--numeric-prefix-command-p (command)
@@ -1538,7 +1830,7 @@ or invalidate singleton history afterward if they changed source text."
           (define-key map (kbd "C-d") #'selection-first-batch-delete-forward)
           (define-key map (kbd "<delete>") #'selection-first-batch-delete-forward)
           (define-key map (kbd "<escape>") #'selection-first-exit-batch-insert)
-          (define-key map (kbd "C-g") #'selection-first-exit-batch-insert)
+          (define-key map (kbd "C-g") #'selection-first-abort-batch-insert)
           map)
         selection-first--batch-emulation-alist
         `((selection-first--batch-insert-active .
@@ -1590,7 +1882,7 @@ or invalidate singleton history afterward if they changed source text."
 (defvar-keymap selection-first-mode-map
   :doc "Keys active outside selection-first normal state."
   "<escape>" #'selection-first-exit-insert
-  "C-g" #'selection-first-exit-insert)
+  "C-g" #'selection-first-abort-insert)
 
 (unless (memq 'selection-first--emulation-alist emulation-mode-map-alists)
   (add-to-list 'emulation-mode-map-alists 'selection-first--emulation-alist))

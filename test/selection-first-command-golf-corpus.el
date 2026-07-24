@@ -40,7 +40,9 @@
   (let ((reason
          (pcase id
            ('capitalize "Pinned Kakoune exposes lower, upper, and swap case but no direct reviewed capitalize command; no comparator sequence is approved")
+           ('duplicate-selections "Exact duplicate ranges are forbidden by the selection-first SelectionSet invariant, so this inventory item needs a reviewed semantic projection before it can be executable")
            ('merge-overlapping "Kakoune normalizes non-identical overlapping selections during fixture installation, while its duplicate command creates exact duplicates forbidden by selection-first invariants; no equivalent executable initial state is proved")
+           ('repeat-change "Pinned Kakoune c X <esc> l . produces buffer XbX and selection 1.4,1.4 from ab\\n, while selection-first changes both targets to produce XX\\n; typed-change parity is therefore not established")
            (_ "Not yet a task-specific executable specification; release-blocking inventory item"))))
     `(:id ,(symbol-name id) :tier ,tier :status provisional
       :contract ,(format "Required %s editing task; fixture, variants, oracle, and shortest sequence remain to be specified and reviewed" id)
@@ -351,6 +353,45 @@
             '("M-l") "At least one case operator event is required; M-l attains one"
             '("`") "1.1,1.5 1.7,1.10" "1.1,1.5 1.7,1.10"
             "At least one case operator event is required; backtick attains one")
+           (selection-first-command-golf--task6-case
+            "repeat-insert" 'C
+            "Insert X before the directed character, then repeat that typed insertion"
+            "ab\n" '(:ranges ((source 2 1)) :primary source :mode normal)
+            '(:buffer "XXab\n" :selections ((3 3)) :selected-texts ("")
+              :direction (forward) :primary-index 0 :mode normal
+              :registers (:typed-vector nil) :undo-restores-initial nil)
+            '("i" "X" "<escape>" ".")
+            "Insertion entry, payload, explicit mode exit, and repeat require and attain four events"
+            '("i" "X" "<esc>" ".") "1.1,1.1" "1.3,1.3"
+            "Pinned Kakoune requires the same four event families"
+            '((buffer strict)
+              (selections ignored :reason "Kakoune retains the inserted character while selection-first exposes an empty boundary caret")
+              (selected-texts ignored :reason "Inclusive-character and empty-caret representations differ after typing")
+              (direction ignored :reason "An empty caret has no cross-editor character direction")
+              (primary ignored :reason "Singleton primary is tautological")
+              (mode ignored :reason "Kakoune frontend mode is not reliably extracted")
+              (registers strict)
+              (undo ignored :reason "One Emacs undo removes only the repeated insertion, while pinned Kakoune groups the initial insertion and repeat into one undo; ERT proves the two-step Emacs contract")))
+           (selection-first-command-golf--task6-case
+            "repeat-append" 'C
+            "Append X after the directed character, then repeat that typed append"
+            "ab\n" '(:ranges ((source 2 1)) :primary source :mode normal)
+            '(:buffer "aXXb\n" :selections ((4 4)) :selected-texts ("")
+              :direction (forward) :primary-index 0 :mode normal
+              :registers (:typed-vector nil) :undo-restores-initial nil)
+            '("a" "X" "<escape>" ".")
+            "Append entry, payload, explicit mode exit, and repeat require and attain four events"
+            '("a" "X" "<esc>" ".") "1.1,1.1" "1.1,1.3"
+            "Pinned Kakoune requires the same four event families"
+            '((buffer strict)
+              (selections ignored :reason "Kakoune retains the inserted character while selection-first exposes an empty boundary caret")
+              (selected-texts ignored :reason "Inclusive-character and empty-caret representations differ after typing")
+              (direction ignored :reason "An empty caret has no cross-editor character direction")
+              (primary ignored :reason "Singleton primary is tautological")
+              (mode ignored :reason "Kakoune frontend mode is not reliably extracted")
+              (registers strict)
+              (undo ignored :reason "One Emacs undo removes only the repeated append, while pinned Kakoune groups the initial append and repeat into one undo; ERT proves the two-step Emacs contract")))
+
            (selection-first-command-golf--strict-case
             "non-yanking-delete" "abc\n" '(:ranges ((source 2 3)) :primary source :mode normal)
             '(:buffer "ac\n" :selections ((2 2)) :selected-texts ("")

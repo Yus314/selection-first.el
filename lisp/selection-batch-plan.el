@@ -27,7 +27,9 @@
                (:conc-name selection-batch--recipe-))
   (operator nil :read-only t)
   (arguments nil :read-only t)
+  (count 1 :read-only t)
   (cardinality-policy nil :read-only t)
+  (selection-shape nil :read-only t)
   (result-policy nil :read-only t)
   (adapter-id nil :read-only t))
 
@@ -99,7 +101,10 @@ Buffer and marker objects retain identity.  Strings retain text properties."
 (defun selection-batch--recipe-unsafe-value-p (value)
   "Return non-nil when VALUE recursively retains live selection position state."
   (cond
-   ((or (markerp value)
+   ((or (bufferp value)
+        (markerp value)
+        (overlayp value)
+        (and (functionp value) (not (symbolp value)))
         (selection-batch-snapshot-selection-p value)
         (selection-batch-snapshot-p value)
         (selection-batch--live-selection-p value))
@@ -148,23 +153,31 @@ Buffer and marker objects retain identity.  Strings retain text properties."
     (signal 'wrong-type-argument (list 'selection-batch-recipe recipe)))
   (dolist (value (list (selection-batch--recipe-operator recipe)
                        (selection-batch--recipe-arguments recipe)
+                       (selection-batch--recipe-count recipe)
                        (selection-batch--recipe-cardinality-policy recipe)
+                       (selection-batch--recipe-selection-shape recipe)
                        (selection-batch--recipe-result-policy recipe)
                        (selection-batch--recipe-adapter-id recipe)))
     (selection-batch--recipe-check-value value))
   recipe)
 
 (cl-defun selection-batch-recipe-create
-    (&key operator arguments cardinality-policy result-policy adapter-id)
+    (&key operator arguments (count 1) cardinality-policy selection-shape
+          result-policy adapter-id)
   "Create an immutable semantic recipe with no live positions or markers."
   (unless (symbolp operator)
     (signal 'wrong-type-argument (list 'symbolp operator)))
-  (dolist (value (list operator arguments cardinality-policy result-policy adapter-id))
+  (unless (and (integerp count) (> count 0))
+    (user-error "A semantic recipe count must be a positive integer"))
+  (dolist (value (list operator arguments count cardinality-policy
+                       selection-shape result-policy adapter-id))
     (selection-batch--recipe-check-value value))
   (selection-batch--recipe-create
    :operator operator
    :arguments (selection-batch--plan-copy-value arguments)
+   :count count
    :cardinality-policy (selection-batch--plan-copy-value cardinality-policy)
+   :selection-shape (selection-batch--plan-copy-value selection-shape)
    :result-policy (selection-batch--plan-copy-value result-policy)
    :adapter-id (selection-batch--plan-copy-value adapter-id)))
 
@@ -176,11 +189,20 @@ Buffer and marker objects retain identity.  Strings retain text properties."
   "Return a defensive copy of RECIPE's arguments."
   (selection-batch--recipe-check recipe)
   (selection-batch--plan-copy-value (selection-batch--recipe-arguments recipe)))
+(defun selection-batch-recipe-count (recipe)
+  "Return RECIPE's normalized positive repeat count."
+  (selection-batch--recipe-check recipe)
+  (selection-batch--recipe-count recipe))
 (defun selection-batch-recipe-cardinality-policy (recipe)
   "Return a defensive copy of RECIPE's cardinality policy."
   (selection-batch--recipe-check recipe)
   (selection-batch--plan-copy-value
    (selection-batch--recipe-cardinality-policy recipe)))
+(defun selection-batch-recipe-selection-shape (recipe)
+  "Return a defensive copy of RECIPE's selection shape contract."
+  (selection-batch--recipe-check recipe)
+  (selection-batch--plan-copy-value
+   (selection-batch--recipe-selection-shape recipe)))
 (defun selection-batch-recipe-result-policy (recipe)
   "Return a defensive copy of RECIPE's result policy."
   (selection-batch--recipe-check recipe)
@@ -496,6 +518,11 @@ Return PLAN without modifying text, markers, globals, history, or views."
 (defvar selection-batch--plan-application-active nil
   "Non-nil throughout a selection plan application lifecycle.")
 
+(defvar selection-batch--plan-transaction-participants nil
+  "Dynamically bound frontend transaction participants.
+Each entry is a cons of zero-argument COMMIT and RESTORE functions.  Commits run
+inside the plan's atomic change group; restores run during compensation.")
+
 (defun selection-batch--ensure-property-adapters-mutable ()
   "Reject property-adapter mutation during plan application."
   (when selection-batch--plan-application-active
@@ -809,6 +836,11 @@ package state from copied values.  Command hooks are never replayed."
     (let ((selection-batch--plan-application-active t))
       (selection-batch-validate-plan plan)
       (selection-batch--validate-property-adapters)
+      (dolist (participant selection-batch--plan-transaction-participants)
+        (unless (and (consp participant)
+                     (functionp (car participant))
+                     (functionp (cdr participant)))
+          (error "Invalid plan transaction participant")))
       (let* ((before (selection-batch-current-snapshot))
            (old-live (selection-batch--session-selections session))
            (old-primary (selection-batch--plan-copy-value
@@ -860,6 +892,9 @@ package state from copied values.  Command hooks are never replayed."
                        'selection-batch-register old-register)
                       (selection-batch--restore-watched-global
                        'selection-batch-last-recipe old-recipe)
+                      (dolist (participant
+                               (reverse selection-batch--plan-transaction-participants))
+                        (funcall (cdr participant)))
                       (setq selection-batch--view-refresh-function old-refresh
                             selection-batch--view-destroy-function old-destroy)
                       (selection-batch--run-trusted-property-rollbacks)
@@ -937,6 +972,9 @@ package state from copied values.  Command hooks are never replayed."
                   (selection-batch--session-state session) 'set)
                         (selection-batch--commit-watched-globals
                          future-register future-recipe)
+                        (dolist (participant
+                                 selection-batch--plan-transaction-participants)
+                          (funcall (car participant)))
                         (selection-batch--detach-selections old-live)
                         ;; These operations can run hooks or validate live
                         ;; state, so they must precede transaction commit.

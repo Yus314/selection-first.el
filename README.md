@@ -63,7 +63,7 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `c` | delete selections and enter interactive insertion |
 | `I` / `A` | fixed insertion before / after every selection |
 | `x` / `y` | vector copy / broadcast-or-pairwise paste |
-| `.` | repeat the last semantic recipe |
+| `.` | repeat the last committed typed/fixed semantic recipe against the current selection set |
 | `SPC u` / `SPC U` | selection-only undo / redo |
 | `u` | one whole-buffer undo unit, then collapse |
 | `i` / `a` | native singleton insert, or transactional plural insertion at every directed cursor / anchor endpoint |
@@ -95,12 +95,15 @@ in `input.file`, pressing `c`, and typing `out` produces `output.file`.
 Printable
 committed characters, multi-character strings supplied through
 `selection-first-batch-insert-string`, Return, backward delete, and forward
-delete each become one immutable, rollback-safe plan. Escape or `C-g` returns to
-normal state without collapsing the plural session. The MVP deliberately does
+delete each become one immutable, rollback-safe plan. Escape completes the
+episode and publishes its position-free typed repeat recipe. `C-g` returns to
+normal state without collapsing the plural session but deliberately keeps the
+previous repeat recipe; already committed text remains undoable. The MVP deliberately does
 not emulate abbrev, electric-pair, auto-fill, CAPF, snippets, or IME preedit.
 All other native commands and prefixes are explicitly rejected while batch
 insertion owns the command loop. Each continuous `i`, `a`, or `c` episode through
-Escape or `C-g` is one user-visible undo unit. Internally, every committed
+Escape or `C-g` is one user-visible undo unit. Mode disable, buffer kill, and
+foreign handoff use the same abort publication rule as `C-g`. Internally, every committed
 plural intent remains its own validated, independently rollback-safe plan.
 Undo size limits are lifted buffer-locally only for the live episode and restored
 at exit, trading bounded episode-duration memory growth for exact one-step undo.
@@ -130,12 +133,15 @@ nix flake check path:.
 ```
 
 The command-golf task inventory and pinned Kakoune runner are documented in
-[`docs/command-golf.md`](docs/command-golf.md). At the Task 11 checkpoint the
-corpus contains 84 cases: 24 contracts are specified/executable and 60 remain
-provisional. Task 11 promotes only counted character-ten and second-find cases
-after exact pinned Kakoune execution. Other initially contemplated count
-families remain unimplemented because no promoted corpus case proves value.
-Report mode executes and checks all 24 contracts; strict mode is the
+[`docs/command-golf.md`](docs/command-golf.md). At the Task 12 checkpoint the
+corpus contains 84 cases: 26 contracts are specified/executable and 58 remain
+provisional. Task 12 promotes typed repeat-insert and repeat-append after exact
+pinned Kakoune execution; each is four events in both editors with delta zero.
+Repeat-change remains provisional because the exact pinned Kakoune result is
+`XbX\n` while selection-first produces `XX\n` for the reviewed fixture.
+Report mode executes and checks all 26 contracts. Repeat insert/append explicitly
+ignore cross-editor undo because Emacs uses two units where pinned Kakoune uses
+one; strict ERT proves both Emacs undo steps. Strict mode is the
 intentionally blocked release gate. This is not a parity claim. Neither mode
 loads personal Kakoune configuration.
 

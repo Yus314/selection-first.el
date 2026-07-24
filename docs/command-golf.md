@@ -1,4 +1,4 @@
-# Command-golf Task 11 product checkpoint
+# Command-golf Task 12 product checkpoint
 
 This harness maintains a finite inventory of required editing tasks. It does **not** claim Kakoune parity, and the inventory must not be confused with an executable corpus.
 
@@ -7,10 +7,38 @@ This harness maintains a finite inventory of required editing tasks. It does **n
 The current corpus has 84 required cases (82 named task requirements plus two
 measured count variants):
 
-- **24 specified and executable contracts**: the prior twenty-two plus two measured counted cases;
-- **60 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
+- **26 specified and executable contracts**: the prior twenty-four plus typed insert and append repeat;
+- **58 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
 
-Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 24 executable counts and separately reports `provisional_requirements: 60`.
+Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 26 executable counts and separately reports `provisional_requirements: 58`.
+
+Task 12 publishes position-free typed recipes only after an explicit Escape
+completion.  `C-g`, mode disable, buffer kill, and foreign-buffer handoff keep
+already committed text and its undo unit but discard the pending publication,
+preserving the previous central recipe.  Repeat replans insert, append, or change
+intents against the current immutable selection snapshot; backend recipe state,
+central recipe state, frontend selection history, text, selections, generation,
+and undo are compensated together if a late participant or watcher fails.
+
+Two cross-editor records are promoted after running both real runners:
+
+| Contract | selection-first | Kakoune | Delta | pinned final descriptor |
+|---|---:|---:|---:|---|
+| `repeat-insert` | `i X <escape> .` (4) | `i X <esc> .` (4) | 0 | `1.3,1.3` |
+| `repeat-append` | `a X <escape> .` (4) | `a X <esc> .` (4) | 0 | `1.1,1.3` |
+
+Both records compare final bytes and registers.  Selection shape, selected text,
+direction, and primary are explicitly
+ignored because Kakoune retains inclusive inserted-character selections while
+selection-first exposes empty boundary carets; mode remains unexported.  Undo is
+explicitly ignored in these two cross-editor records because one Emacs undo
+removes only the repeat, whereas pinned Kakoune groups the initial edit and repeat
+so one `u` restores the fixture.  Strict ERT instead proves the documented Emacs
+contract: one undo removes the repeat and a second removes the original typing
+episode, for insert, append, and change.  `repeat-change` remains provisional:
+from `ab\n`, pinned Kakoune `c X <esc> l .` yields `XbX\n` at `1.4,1.4`, while
+selection-first's typed change repeat yields `XX\n`.  No parity is claimed for
+that mismatch.
 
 Task 11 deliberately supports counts only for character move/extend and
 find/till.  These are the families for which promoted count fixtures demonstrate
@@ -150,7 +178,7 @@ Changing a specified event, fixture, or expected state therefore fails report mo
 
 Every observable is `strict`, `semantic`, or `ignored` with a reason. Kakoune frontend mode is currently ignored because it is not reliably extracted; output never presents a fabricated measured mode. The registered `directed-cursor-locations` pure oracle has direction-aware raw-state tests for both editor representations, including one-character, wider, BOF/EOL/EOF, backward, and Unicode character-offset examples. No current executable contract uses semantic equivalence. Until reliable raw semantic state (including primary identity) is exported by both runners, schema validation rejects every semantic corpus record rather than accepting an unexercised claim.
 
-JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Reports publish modifier and prefix diagnostics for both editors. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 24 executable records have zero positive deltas: two are -1 and twenty-two are 0. The release gate remains blocked by 60 provisional requirements.
+JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Reports publish modifier and prefix diagnostics for both editors. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 26 executable records have zero positive deltas: two are -1 and twenty-four are 0. The release gate remains blocked by 58 provisional requirements.
 
 ## Corpus maintenance
 

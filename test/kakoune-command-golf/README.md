@@ -6,6 +6,6 @@ Each case starts with `-n` and the dummy UI in a fresh temporary directory. The 
 
 Provenance is asserted from the executed binary's `kak -version`; the Nix package uses fixed-output source hash `sha256-ha9B0BrckJa4SmR2niEcE869H2LF5XSfvxEiSE3UFqg=`. The runner resolves GNU `timeout` from the Nix development environment, which explicitly includes coreutils and `jq` on every flake system.
 
-Phase 0 has four specified executable contracts. The other 76 names are provisional requirements—not doc-reviewed or executable cases—and never enter this manifest or receive counts. Frontend mode is not exported or claimed. Personal kakrc files and persistent server state are never loaded.
+The Task 12 inventory has 26 specified executable contracts and 58 provisional requirements. Provisional names are not doc-reviewed or executable cases, never enter this manifest, and receive no counts. Frontend mode is not exported or claimed. Personal kakrc files and persistent server state are never loaded.
 
 Use `./scripts/command-golf.sh` rather than invoking this internal two-file interface manually. Result JSON lines contain IDs and verification metadata only; they do not print fixtures, selected text, register payloads, prompt text, or user data.

@@ -1401,15 +1401,19 @@
       (selection-first-undo)
       (should (equal "a b" (buffer-string))))))
 
-(ert-deftest selection-first-batch-insert-c-g-finalizes-typing-episode ()
+(ert-deftest selection-first-batch-insert-c-g-aborts-repeat-publication ()
   (selection-first-test--with-buffer "a b"
     (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
-    (save-window-excursion
-      (switch-to-buffer (current-buffer))
-      (execute-kbd-macro (kbd "i x C-g")))
-    (should (eq selection-first--state 'normal))
-    (selection-first-undo)
-    (should (equal "a b" (buffer-string)))))
+    (selection-first-delete)
+    (let ((old selection-first--last-repeat-recipe))
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (execute-kbd-macro (kbd "i x C-g")))
+      (should (eq selection-first--state 'normal))
+      (should (equal old selection-first--last-repeat-recipe))
+      (should (equal "xa xb" (buffer-string)))
+      (selection-first-undo)
+      (should (equal "a b" (buffer-string))))))
 
 (ert-deftest selection-first-batch-insert-failed-intent-stays-in-episode ()
   (selection-first-test--with-buffer "a b"
@@ -2248,8 +2252,8 @@
 (ert-deftest selection-first-unload-surfaces-first-error-after-all-cleanup ()
   (let ((first (generate-new-buffer " *selection-first-unload-first*"))
         (second (generate-new-buffer " *selection-first-unload-second*"))
-        (original-finalize
-         (symbol-function 'selection-first--finalize-typing-episode))
+        (original-discard
+         (symbol-function 'selection-first--discard-typing-episode))
         (advice-function #'selection-first--around-command-execute)
         visited)
     (unwind-protect
@@ -2258,10 +2262,10 @@
             (with-current-buffer buffer
               (fundamental-mode)
               (selection-first-mode 1)))
-          (cl-letf (((symbol-function 'selection-first--finalize-typing-episode)
-                     (lambda ()
+          (cl-letf (((symbol-function 'selection-first--discard-typing-episode)
+                     (lambda (episode)
                        (push (current-buffer) visited)
-                       (funcall original-finalize)
+                       (funcall original-discard episode)
                        (when (eq (current-buffer) first)
                          (error "first unload teardown failure")))))
             (let ((error
@@ -3221,6 +3225,306 @@
       (should (selection-first--own-session-p))
       (should (equal before (selection-first-test--selection-state)))
       (should (equal history selection-first--selection-history)))))
+
+(ert-deftest selection-first-typed-repeat-requires-a-published-recipe ()
+  (selection-first-test--with-buffer "abc"
+    (setq selection-first--last-repeat-recipe nil)
+    (let ((before (selection-first-test--selection-state))
+          (undo-before buffer-undo-list))
+      (should-error (selection-first-repeat) :type 'user-error)
+      (should (equal before (selection-first-test--selection-state)))
+      (should (eq undo-before buffer-undo-list)))))
+
+(ert-deftest selection-first-typed-repeat-insert-broadcasts-to-current-snapshot ()
+  (selection-first-test--with-buffer "a b c"
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "i X <escape>")))
+    (should (equal "Xa Xb c" (buffer-string)))
+    (let ((recipe selection-first--last-repeat-recipe))
+      (should (eq 'insert (selection-batch-recipe-operator recipe)))
+      (should (eq 'selection-first-typing
+                  (selection-batch-recipe-adapter-id recipe)))
+      (should (= 1 (selection-batch-recipe-count recipe)))
+      (should (equal '[(string "X")]
+                     (selection-batch-recipe-arguments recipe))))
+    ;; The repeat replans at new positions and a different cardinality.
+    (selection-first-install-ranges '((only 7 7)) 'only)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd ".")))
+    (should (equal "Xa Xb Xc" (buffer-string)))
+    (selection-first-undo)
+    (should (equal "Xa Xb c" (buffer-string)))
+    (let ((last-command 'undo)) (selection-first-undo))
+    (should (equal "a b c" (buffer-string)))))
+
+(ert-deftest selection-first-typed-repeat-append-and-change ()
+  (dolist (case '(("a" append "Zaa bb" ((next 5 7)) "Zaa Zbb")
+                  ("c" change "Z bb" ((next 3 5)) "Z Z")))
+    (pcase-let ((`(,key ,kind ,after ,ranges ,repeated) case))
+      (selection-first-test--with-buffer "aa bb"
+        (selection-first-test--select 1 3)
+        (save-window-excursion
+          (switch-to-buffer (current-buffer))
+          (execute-kbd-macro (kbd (format "%s Z <escape>" key))))
+        (should (equal after (buffer-string)))
+        (should (eq kind (selection-batch-recipe-operator
+                          selection-first--last-repeat-recipe)))
+        (selection-first-install-ranges ranges 'next)
+        (selection-first-repeat)
+        (should (equal repeated (buffer-string)))
+        ;; Repeat and the original typing episode are two explicit undo units.
+        (selection-first-undo)
+        (should (equal after (buffer-string)))
+        (let ((last-command 'undo)) (selection-first-undo))
+        (should (equal "aa bb" (buffer-string)))))))
+
+(ert-deftest selection-first-typed-repeat-records-ordered-intent-types ()
+  (selection-first-test--with-buffer "abc def"
+    (selection-first-install-ranges '((a 2 2) (b 6 6)) 'a)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "i X RET Y DEL C-d Z <escape>")))
+    (should (equal "aX\nZc dX\nZf" (buffer-string)))
+    (should (equal '[(string "X") (newline) (string "Y")
+                     (backward-delete 1) (forward-delete 1) (string "Z")]
+                   (selection-batch-recipe-arguments
+                    selection-first--last-repeat-recipe)))))
+
+(ert-deftest selection-first-zero-edit-episode-preserves-previous-recipe ()
+  (selection-first-test--with-buffer "abc"
+    (selection-first-test--select 1 2)
+    (selection-first-replace "old")
+    (let ((old selection-first--last-repeat-recipe))
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (execute-kbd-macro (kbd "i <escape>")))
+      (should (eq old selection-first--last-repeat-recipe)))))
+
+(ert-deftest selection-first-failed-repeat-preserves-state-recipe-and-history ()
+  (selection-first-test--with-buffer "abc"
+    (setq selection-first--last-repeat-recipe
+          (selection-batch-recipe-create
+           :operator 'insert
+           :arguments '[(string "X") (forward-delete 1)] :count 1
+           :cardinality-policy 'broadcast
+           :selection-shape '(:input any :result carets)
+           :result-policy 'caret :adapter-id 'selection-first-typing))
+    (selection-first-install-ranges '((a 1 1) (b 4 4)) 'a)
+    (selection-first-reverse)
+    (let ((before (selection-first-test--selection-state))
+          (recipe selection-first--last-repeat-recipe)
+          (history (copy-sequence selection-first--selection-history))
+          (redo (copy-sequence selection-first--selection-redo))
+          (undo-before buffer-undo-list))
+      (should-error (selection-first-repeat) :type 'user-error)
+      (should (equal "abc" (buffer-string)))
+      (should (equal before (selection-first-test--selection-state)))
+      (should (eq recipe selection-first--last-repeat-recipe))
+      (should (equal history selection-first--selection-history))
+      (should (equal redo selection-first--selection-redo))
+      (should (eq undo-before buffer-undo-list)))))
+
+(ert-deftest selection-first-prompt-quit-never-publishes-a-recipe ()
+  (selection-first-test--with-buffer "abc"
+    (selection-first-test--select 1 2)
+    (selection-first-delete)
+    (let ((old selection-first--last-repeat-recipe)
+          observed)
+      (cl-letf (((symbol-function 'selection-first--read-string)
+                 (lambda (_prompt)
+                   (setq observed selection-first--last-repeat-recipe)
+                   (signal 'quit nil))))
+        (should (eq 'quit
+                    (condition-case err
+                        (progn (call-interactively #'selection-first-replace) nil)
+                      (quit (car err))))))
+      (should (eq old observed))
+      (should (eq old selection-first--last-repeat-recipe)))))
+
+(ert-deftest selection-first-operation-failure-preserves-central-recipe ()
+  (selection-first-test--with-buffer "abcd"
+    (selection-first-test--select 1 2)
+    (selection-first-replace "old")
+    (let ((old selection-first--last-repeat-recipe))
+      (selection-first-install-ranges '((a 1 2) (b 3 4)) 'a)
+      (let ((selection-batch--plan-primitive-edit-function
+             (lambda (_edit) (error "injected direct operation failure"))))
+        (should-error (selection-first-replace "BAD") :type 'error))
+      ;; Compensation restores a defensive semantic copy, not object identity.
+      (should (equal old selection-first--last-repeat-recipe)))))
+
+(ert-deftest selection-first-late-repeat-primitive-failure-rolls-back-every-domain ()
+  (selection-first-test--with-buffer "ab cd"
+    (selection-first-install-ranges '((a 1 1) (b 4 4)) 'a)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "i X <escape>")))
+    (selection-first-install-ranges '((a 2 2) (b 6 6)) 'a)
+    (selection-first-reverse)
+    (let* ((before (selection-first-current-snapshot))
+           (before-triples (selection-first-test--triples))
+           (before-generation (selection-batch-snapshot-generation before))
+           (recipe selection-first--last-repeat-recipe)
+           (history (copy-sequence selection-first--selection-history))
+           (undo-before buffer-undo-list)
+           (calls 0)
+           (selection-batch--plan-primitive-edit-function
+           (lambda (edit)
+             (cl-incf calls)
+             (if (= calls 2)
+                 (error "injected repeated primitive failure")
+               (selection-batch--plan-primitive-edit edit)))))
+      (should-error (selection-first-repeat) :type 'error)
+      (should (= calls 2))
+      (should (equal "Xab Xcd" (buffer-string)))
+      (let ((after (selection-first-current-snapshot)))
+        ;; Text rollback is still a modification, so its tick is monotonic.
+        ;; Compare the restored SelectionSet domains rather than raw snapshots.
+        (should (equal before-triples (selection-first-test--triples)))
+        (should (= before-generation
+                   (selection-batch-snapshot-generation after)))
+        (should (equal (selection-batch-snapshot-primary-id before)
+                       (selection-batch-snapshot-primary-id after)))
+        (should (equal (selection-batch-snapshot-narrowing before)
+                       (selection-batch-snapshot-narrowing after)))
+        (should (eq (selection-batch-snapshot-buffer before)
+                    (selection-batch-snapshot-buffer after))))
+      (should (eq recipe selection-first--last-repeat-recipe))
+      (should (equal history selection-first--selection-history))
+      (should (equal undo-before buffer-undo-list)))))
+
+(ert-deftest selection-first-abandoned-typing-lifecycles-publish-no-partial-recipe ()
+  (dolist (exit '(disable kill))
+    (let ((buffer (generate-new-buffer " *selection-first-repeat-lifecycle*")))
+      (unwind-protect
+          (with-current-buffer buffer
+            (buffer-enable-undo)
+            (insert "abc")
+            (goto-char 1)
+            (selection-first-mode 1)
+            (selection-first-test--select 1 2)
+            (selection-first-delete)
+            (let ((old selection-first--last-repeat-recipe))
+              (selection-first-insert)
+              (pcase exit
+                ('disable (selection-first-mode -1))
+                ('kill (kill-buffer buffer)))
+              (when (buffer-live-p buffer)
+                (should (eq old selection-first--last-repeat-recipe)))))
+        (when (buffer-live-p buffer) (kill-buffer buffer))))))
+
+(ert-deftest selection-first-central-recipe-watcher-rolls-back-fixed-command ()
+  (dolist (behavior '(signal mutate))
+    (selection-first-test--with-buffer "abcd"
+      (selection-first-test--select 1 2)
+      (selection-first-delete)
+      (selection-first-install-ranges '((a 1 2) (b 3 4)) 'a)
+      (selection-first-reverse)
+      (let ((old-central selection-first--last-repeat-recipe)
+            (old-backend selection-batch-last-recipe)
+            (before-triples (selection-first-test--triples))
+            (before-generation
+             (selection-batch-snapshot-generation
+              (selection-first-current-snapshot)))
+            (before-point (point)) (before-mark (mark t))
+            (history (copy-sequence selection-first--selection-history))
+            (redo (copy-sequence selection-first--selection-redo))
+            (undo-before buffer-undo-list)
+            (watcher (lambda (_symbol new operation _where)
+                       (when (eq operation 'set)
+                         (pcase behavior
+                           ('signal (error "hostile central watcher"))
+                           ('mutate
+                            (aset new 1 'corrupt)
+                            (setq selection-first--selection-history '(corrupt)
+                                  selection-first--selection-redo '(corrupt))))))))
+        (add-variable-watcher 'selection-first--last-repeat-recipe watcher)
+        (unwind-protect
+            (should-error (selection-first-replace "X") :type 'error)
+          (remove-variable-watcher 'selection-first--last-repeat-recipe watcher))
+        (should (equal "bcd" (buffer-string)))
+        (should (equal before-triples (selection-first-test--triples)))
+        (should (= before-generation
+                   (selection-batch-snapshot-generation
+                    (selection-first-current-snapshot))))
+        (should (= before-point (point)))
+        (should (= before-mark (mark t)))
+        (should (equal old-backend selection-batch-last-recipe))
+        (should (equal old-central selection-first--last-repeat-recipe))
+        (should (equal history selection-first--selection-history))
+        (should (equal redo selection-first--selection-redo))
+        (should (eq undo-before buffer-undo-list))))))
+
+(ert-deftest selection-first-central-recipe-watcher-rejects-typed-publication ()
+  (selection-first-test--with-buffer "abc"
+    (selection-first-test--select 1 2)
+    (selection-first-delete)
+    (let ((old selection-first--last-repeat-recipe)
+          (watcher (lambda (_symbol _new operation _where)
+                     (when (eq operation 'set) (error "typed watcher")))))
+      (selection-first-insert)
+      (insert "X")
+      (add-variable-watcher 'selection-first--last-repeat-recipe watcher)
+      (unwind-protect
+          (should-error (selection-first-exit-insert) :type 'error)
+        (remove-variable-watcher 'selection-first--last-repeat-recipe watcher))
+      (should (equal "Xbc" (buffer-string)))
+      (should (equal old selection-first--last-repeat-recipe))
+      (should-not selection-first--typing-episode)
+      (should (eq selection-first--state 'normal)))))
+
+(ert-deftest selection-first-abandoned-edited-typing-preserves-old-recipe ()
+  (dolist (exit '(c-g disable))
+    (selection-first-test--with-buffer "abc"
+      (selection-first-test--select 1 2)
+      (selection-first-delete)
+      (let ((old selection-first--last-repeat-recipe))
+        (selection-first-insert)
+        (insert "X")
+        (pcase exit
+          ('c-g (selection-first-abort-insert))
+          ('disable (selection-first-mode -1)))
+        (should (equal "Xbc" (buffer-string)))
+        (should (equal old selection-first--last-repeat-recipe))
+        (should-not selection-first--typing-episode)))))
+
+(ert-deftest selection-first-foreign-handoff-discards-edited-batch-recipe ()
+  (selection-first-test--with-buffer "a b"
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (selection-first-delete)
+    (let ((old selection-first--last-repeat-recipe))
+      (selection-first-insert)
+      (selection-first-batch-insert-string "X")
+      (with-temp-buffer
+        (insert "foreign")
+        (goto-char 1)
+        (selection-first-current-snapshot))
+      (should (equal "Xa Xb" (buffer-string)))
+      (should (equal old selection-first--last-repeat-recipe))
+      (should-not selection-first--typing-episode))))
+
+(ert-deftest selection-first-killed-edited-typing-preserves-old-recipe ()
+  (let ((buffer (generate-new-buffer " *selection-first-kill-edited*")) old observed)
+    (unwind-protect
+        (with-current-buffer buffer
+          (buffer-enable-undo)
+          (insert "abc")
+          (goto-char 1)
+          (selection-first-mode 1)
+          (selection-first-test--select 1 2)
+          (selection-first-delete)
+          (setq old selection-first--last-repeat-recipe)
+          (selection-first-insert)
+          (insert "X")
+          (add-hook 'kill-buffer-hook
+                    (lambda () (setq observed selection-first--last-repeat-recipe))
+                    t t)
+          (kill-buffer buffer))
+      (when (buffer-live-p buffer) (kill-buffer buffer)))
+    (should (equal old observed))))
 
 (provide 'selection-first-test)
 ;;; selection-first-test.el ends here
