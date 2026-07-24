@@ -566,6 +566,19 @@ each anchor; otherwise install an empty caret at each target."
     (selection-first--record-selection-transition before after limit)
     after))
 
+(defun selection-first-gather-regexp (regexp)
+  "Gather REGEXP matches throughout accessible text."
+  (interactive
+   (list (selection-first--read-regexp "Gather regexp in accessible text: ")))
+  (let* ((limit (selection-first--valid-history-limit))
+         (before (selection-first-current-snapshot))
+         (candidate
+          (selection-batch-provider-snapshot
+           (selection-batch-provider-regexp regexp 'accessible)))
+         (after (selection-first-install-snapshot candidate)))
+    (selection-first--record-selection-transition before after limit)
+    after))
+
 (defun selection-first-gather-same-next ()
   "Add the next unselected occurrence equal to the primary selection."
   (interactive)
@@ -1103,6 +1116,7 @@ invoke or replay `self-insert-command'."
     ("S" selection-first-next-line-extend "Extend" "Extend to next logical line")
     ("b" selection-first-backward-word "Move" "Select to previous word boundary")
     ("w" selection-first-forward-word "Move" "Select to next word boundary")
+    ("g" selection-first-gather-regexp "Gather" "Gather regexp matches in accessible text")
     (";" selection-first-reverse "Selection" "Reverse anchor and cursor")
     ("]" selection-first-primary-next "Selection" "Next primary (wrap)")
     ("[" selection-first-primary-previous "Selection" "Previous primary (wrap)")

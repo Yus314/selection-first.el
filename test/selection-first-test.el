@@ -2227,7 +2227,7 @@
          (old (window-buffer window))
          (buffer (generate-new-buffer " *selection-first-prefix-fallback*"))
          (map (make-sparse-keymap)))
-    (define-key map (kbd "g z") #'selection-first-test--native-prefix-target)
+    (define-key map (kbd "z e") #'selection-first-test--native-prefix-target)
     (unwind-protect
         (progn
           (set-window-buffer window buffer)
@@ -2236,23 +2236,23 @@
             (insert "aa aa")
             (selection-first-mode 1)
             (let ((selection-first-test--native-observation nil))
-              (execute-kbd-macro (kbd "g z"))
+              (execute-kbd-macro (kbd "z e"))
               (should (equal
                        '(:argument 1 :state normal
                          :this selection-first-test--native-prefix-target
                          :real selection-first-test--native-prefix-target
-                         :keys [103 122]
+                         :keys [122 101]
                          :region nil)
                        selection-first-test--native-observation))
               (selection-first-test--select 1 3)
               (selection-first-gather-same-all)
               (setq selection-first-test--native-observation nil)
-              (execute-kbd-macro (kbd "g z"))
+              (execute-kbd-macro (kbd "z e"))
               (should (equal
                        '(:argument 1 :state normal
                          :this selection-first-test--native-prefix-target
                          :real selection-first-test--native-prefix-target
-                         :keys [103 122]
+                         :keys [122 101]
                          :region (1 . 3))
                        selection-first-test--native-observation))
               (should-not (selection-batch-active-p)))
@@ -2579,6 +2579,46 @@
     (should-not selection-first-mode)
     (should-not selection-first--state)
     (should-not selection-first--normal-active)))
+
+(ert-deftest selection-first-gather-regexp-grammar-and-help ()
+  (should (eq (lookup-key selection-first-normal-map (kbd "g"))
+              #'selection-first-gather-regexp))
+  (with-temp-buffer
+    (let ((standard-output (current-buffer)))
+      (selection-first--print-help)
+      (should (string-match-p
+               "g[[:space:]]+Gather[[:space:]]+Gather regexp matches in accessible text"
+               (buffer-string))))))
+
+(ert-deftest selection-first-gather-regexp-singleton-and-plural-history ()
+  (selection-first-test--with-buffer "foo xx foo"
+    (selection-first-test--select 1 4)
+    (let ((before (selection-first-current-snapshot)))
+      (selection-first-gather-regexp "xx")
+      (should (equal '((0 5 7)) (selection-first-test--triples)))
+      (should-not (selection-batch-active-p))
+      (should (= 1 (length selection-first--selection-history)))
+      (should (equal before (car selection-first--selection-history))))
+    (selection-first-gather-regexp "foo")
+    (should (equal '((0 1 4) (1 8 11)) (selection-first-test--triples)))
+    (should (selection-batch-active-p))
+    (should (= 2 (length selection-first--selection-history)))))
+
+(ert-deftest selection-first-gather-regexp-no-result-is-atomic ()
+  (selection-first-test--with-buffer "foo xx foo"
+    (selection-first-install-ranges '((a 1 4) (b 8 11)) 'a)
+    (selection-first-reverse)
+    (let ((before (selection-first-test--selection-state)))
+      (should-error (selection-first-gather-regexp "absent") :type 'user-error)
+      (should (equal before (selection-first-test--selection-state))))))
+
+(ert-deftest selection-first-gather-regexp-dispatches-through-real-command-loop ()
+  (selection-first-test--with-buffer "foo xx foo"
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "g f o o RET")))
+    (should (equal '((0 1 4) (1 8 11)) (selection-first-test--triples)))
+    (should (= 1 (length selection-first--selection-history)))))
 
 (provide 'selection-first-test)
 ;;; selection-first-test.el ends here
