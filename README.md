@@ -46,6 +46,9 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `b` / `w` | previous / next word boundary |
 | `h` / `e`, `H` / `E` | select / extend to logical line beginning / end |
 | `v` / `V` | whole logical line excluding / including its newline |
+| `z` / `Z` + object suffix | replace with the inner / whole text object |
+| `M-z` / `M-Z` + object suffix | extend through the inner / whole text object |
+| `M-o` | repeat the last successful position-free object selection |
 | `%` | accessible buffer |
 | `;` | reverse anchor and cursor |
 | `M-;` | collapse every selection to its unique directed cursor |
@@ -79,8 +82,10 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 
 Positive counts use Emacs's existing argument entry before the owned command,
 for example `M-1 M-0 n` (tenth next character) or `M-2 f x` (second following
-`x`). Counts are intentionally limited to character move/extend and find/till;
-other command families do not silently acquire count semantics. Zero, negative,
+`x`). Object suffixes are `w`, `W`, `"`, `'`, `` ` ``, `(`, `[`, `{`, and `<`;
+positive counts choose enclosing delimiter nesting from innermost outward (word
+objects accept only one). Other command families do not silently acquire count
+semantics. Zero, negative,
 and malformed counts are rejected. The argument digits are not new modal
 bindings, and no existing binding was reassigned.
 

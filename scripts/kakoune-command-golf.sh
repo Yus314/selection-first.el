@@ -51,7 +51,7 @@ for ((index=0; index<count; index++)); do
   keys=$(jq -r '.events | join("")' <<<"$case_json")
   undo=$(jq -r '.check_undo' <<<"$case_json")
   empty_register=$(jq -r '.check_empty_register' <<<"$case_json")
-  [[ $id =~ ^[a-z0-9-]+$ ]] || { printf 'unsafe manifest id\n' >&2; exit 2; }
+  [[ $id =~ ^[A-Za-z0-9-]+$ ]] || { printf 'unsafe manifest id\n' >&2; exit 2; }
   [[ $execution_digest =~ ^[0-9a-f]{64}$ ]] || {
     printf '%s: invalid execution digest\n' "$id" >&2; exit 2;
   }
@@ -59,7 +59,9 @@ for ((index=0; index<count; index++)); do
     printf '%s: unsafe selection descriptor\n' "$id" >&2; exit 2;
   }
   while IFS= read -r event; do
-    [[ $event == '~' || $event == '`' ||
+    [[ $event == '~' || $event == '`' || $event == '"' ||
+       $event == '(' || $event == ')' || $event == '[' || $event == ']' ||
+       $event == '{' || $event == '}' || $event == '<' || $event == '>' ||
        $event =~ ^[[:alnum:]_.,%+/@\<\>\;*=-]+$ ]] || {
       printf '%s: event manifest contains unsupported syntax: %s\n' "$id" "$event" >&2; exit 2;
     }

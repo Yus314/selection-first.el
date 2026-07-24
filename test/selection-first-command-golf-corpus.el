@@ -43,6 +43,7 @@
            ('duplicate-selections "Exact duplicate ranges are forbidden by the selection-first SelectionSet invariant, so this inventory item needs a reviewed semantic projection before it can be executable")
            ('merge-overlapping "Kakoune normalizes non-identical overlapping selections during fixture installation, while its duplicate command creates exact duplicates forbidden by selection-first invariants; no equivalent executable initial state is proved")
            ('repeat-change "Pinned Kakoune c X <esc> l . produces buffer XbX and selection 1.4,1.4 from ab\\n, while selection-first changes both targets to produce XX\\n; typed-change parity is therefore not established")
+           ('object-repeat "Pinned Kakoune documents <a-.> for object/find repeat, but its dummy-UI execute-keys transport times out for both an object selection and the documented fl<a-.> find sequence; no executable oracle is available through the pinned runner")
            (_ "Not yet a task-specific executable specification; release-blocking inventory item"))))
     `(:id ,(symbol-name id) :tier ,tier :status provisional
       :contract ,(format "Required %s editing task; fixture, variants, oracle, and shortest sequence remain to be specified and reviewed" id)
@@ -88,6 +89,22 @@
               :minimality ,(selection-first-command-golf--lower-bound
                             "At least one normal command event is required; this sequence attains one"))))
 
+(defun selection-first-command-golf--task15-object-case
+    (id fixture expected-selection expected-text sf-events kak-events
+        kak-expected-desc &optional contract)
+  "Build one exact, selection-only Tier D object case."
+  (selection-first-command-golf--task6-case
+   id 'D (or contract (format "Select the exact %s text object" id)) fixture
+   '(:ranges ((source 2 2)) :primary source :mode normal)
+   `(:buffer ,fixture :selections (,expected-selection)
+     :selected-texts (,expected-text) :direction (forward)
+     :primary-index 0 :mode normal :registers (:typed-vector nil)
+     :undo-restores-initial t)
+   sf-events
+   "One object prefix and one object suffix are necessary and attained"
+   kak-events "1.2,1.2" kak-expected-desc
+   "Pinned Kakoune's direct object mode requires and attains one prefix plus one suffix"))
+
 (defconst selection-first-command-golf-corpus
   (let* ((mode-ignored '((buffer strict) (selections strict) (selected-texts strict)
                          (direction ignored :reason "Kakoune one-character selections do not encode direction")
@@ -99,6 +116,32 @@
                             :registers (:typed-vector nil) :undo-restores-initial t))
          (specified
           (list
+           (selection-first-command-golf--task15-object-case
+            "inner-word" "foo\n" '(1 4) "foo" '("z" "w") '("<a-i>" "w") "1.1,1.3")
+           (selection-first-command-golf--task15-object-case
+            "whole-word" "foo\n" '(1 4) "foo" '("Z" "w") '("<a-a>" "w") "1.1,1.3"
+            "Select the whole word; without adjacent horizontal whitespace, both exact implementations select foo")
+           (selection-first-command-golf--task15-object-case
+            "inner-WORD" "a+b\n" '(1 4) "a+b" '("z" "W") '("<a-i>" "<a-w>") "1.1,1.3")
+           (selection-first-command-golf--task15-object-case
+            "whole-WORD" "a+b\n" '(1 4) "a+b" '("Z" "W") '("<a-a>" "<a-w>") "1.1,1.3"
+            "Select the whole WORD; without adjacent horizontal whitespace, both exact implementations select a+b")
+           (selection-first-command-golf--task15-object-case
+            "inner-quotes" "\"x\"\n" '(2 3) "x" '("z" "\"") '("<a-i>" "\"") "1.2,1.2")
+           (selection-first-command-golf--task15-object-case
+            "whole-quotes" "\"x\"\n" '(1 4) "\"x\"" '("Z" "\"") '("<a-a>" "\"") "1.1,1.3")
+           (selection-first-command-golf--task15-object-case
+            "inner-grave-quotes" "`x`\n" '(2 3) "x" '("z" "`") '("<a-i>" "`") "1.2,1.2")
+           (selection-first-command-golf--task15-object-case
+            "whole-grave-quotes" "`x`\n" '(1 4) "`x`" '("Z" "`") '("<a-a>" "`") "1.1,1.3")
+           (selection-first-command-golf--task15-object-case
+            "parentheses" "(x)\n" '(1 4) "(x)" '("Z" "(") '("<a-a>" "(") "1.1,1.3")
+           (selection-first-command-golf--task15-object-case
+            "brackets" "[x]\n" '(1 4) "[x]" '("Z" "[") '("<a-a>" "[") "1.1,1.3")
+           (selection-first-command-golf--task15-object-case
+            "braces" "{x}\n" '(1 4) "{x}" '("Z" "{") '("<a-a>" "{") "1.1,1.3")
+           (selection-first-command-golf--task15-object-case
+            "angle-brackets" "<x>\n" '(1 4) "<x>" '("Z" "<") '("<a-a>" "<") "1.1,1.3")
            (selection-first-command-golf--strict-case
             "next-character" "abc\n" '(:ranges ((source 1 2)) :primary source :mode normal)
             common-expected '("n") '("l") "1.1,1.1" "1.2,1.2" mode-ignored)

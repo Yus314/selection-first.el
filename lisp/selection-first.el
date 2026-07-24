@@ -51,6 +51,9 @@
 (defvar-local selection-first--last-repeat-recipe nil
   "Last successfully committed typed semantic repeat recipe.")
 
+(defvar-local selection-first--last-object-recipe nil
+  "Last successful position-free text-object selection recipe.")
+
 (defvar selection-first--intent-recording-inhibit nil
   "Dynamically non-nil while a typed plan records its intent explicitly.")
 
@@ -1730,8 +1733,126 @@ invoke or replay `self-insert-command'."
 
 (defalias 'selection-first-undefined-printable #'selection-first-undefined-key)
 
+(defconst selection-first--object-suffixes
+  '(("w" word "word") ("W" WORD "WORD")
+    ("\"" double-quote "double quotes") ("'" single-quote "single quotes")
+    ("`" grave-quote "grave quotes") ("(" parentheses "parentheses")
+    ("[" brackets "brackets") ("{" braces "braces") ("<" angles "angles"))
+  "Canonical, closed built-in object suffix inventory.")
+
+(defconst selection-first--object-prefixes
+  '(("z" t nil "Inner" "replace")
+    ("Z" nil nil "Whole" "replace")
+    ("M-z" t t "Inner" "extend")
+    ("M-Z" nil t "Whole" "extend"))
+  "Two-event object prefix family: key, inner flag, extend flag, labels.")
+
+(defun selection-first--object-recipe (kind inner extend count)
+  "Return a copied position-free recipe for KIND, INNER, EXTEND, and COUNT."
+  (vector 'selection-first-object kind (and inner t) (and extend t) count))
+
+(defun selection-first--valid-object-recipe-p (recipe)
+  "Return non-nil only for the closed, position-free object RECIPE shape."
+  (and (vectorp recipe) (= (length recipe) 5)
+       (eq (aref recipe 0) 'selection-first-object)
+       (memq (aref recipe 1) selection-batch--object-kinds)
+       (memq (aref recipe 2) '(nil t))
+       (memq (aref recipe 3) '(nil t))
+       (integerp (aref recipe 4)) (> (aref recipe 4) 0)))
+
+(defun selection-first--commit-object-recipe (recipe)
+  "Publish a defensive copy of position-free object RECIPE.
+Reject mutation by variable watchers so callers can compensate atomically."
+  (unless (selection-first--valid-object-recipe-p recipe)
+    (user-error "Invalid text-object repeat recipe"))
+  (let ((expected (copy-sequence recipe)))
+    (setq selection-first--last-object-recipe (copy-sequence expected))
+    (unless (equal selection-first--last-object-recipe expected)
+      (error "A variable watcher mutated selection-first object repeat state"))))
+
+(defun selection-first--restore-object-recipe (recipe)
+  "Restore copied object RECIPE without watcher re-corruption."
+  (selection-batch--restore-watched-global
+   'selection-first--last-object-recipe recipe))
+
+(defun selection-first--execute-object-recipe (recipe &optional publish)
+  "Select text objects described by position-free RECIPE.
+When PUBLISH is non-nil, publish RECIPE only after installation succeeds.  The
+selection, selection-only history, and prior recipe are restored together if a
+post-install publication hook fails."
+  (unless (selection-first--valid-object-recipe-p recipe)
+    (user-error "No valid text-object recipe to execute"))
+  (let* ((limit (selection-first--valid-history-limit))
+         (before (selection-first-current-snapshot))
+         (old-recipe (and selection-first--last-object-recipe
+                          (copy-sequence selection-first--last-object-recipe)))
+         (old-history (copy-tree selection-first--selection-history))
+         (old-redo (copy-tree selection-first--selection-redo))
+         (candidate
+          (selection-batch-object-select
+           before (aref recipe 1) (aref recipe 2) (aref recipe 4)
+           (aref recipe 3)))
+         installed)
+    (condition-case err
+        (let ((after
+               (selection-first--apply-transform-raw
+                (lambda (current)
+                  (unless (selection-first--snapshot-semantic-equal-p before current)
+                    (user-error "Selection set changed while selecting an object"))
+                  candidate)
+                nil)))
+          (setq installed t)
+          (when publish (selection-first--commit-object-recipe recipe))
+          (selection-first--record-selection-transition before after limit)
+          after)
+      ((error quit)
+       (when installed
+         (condition-case nil (selection-first--restore-history-snapshot before)
+           ((error quit) nil)))
+       (selection-first--restore-object-recipe old-recipe)
+       (setq selection-first--selection-history old-history
+             selection-first--selection-redo old-redo)
+       (signal (car err) (cdr err))))))
+
+(defun selection-first-select-object (kind inner extend &optional count)
+  "Select KIND for every selection, using INNER, EXTEND, and positive COUNT."
+  (setq count (selection-first--normalize-count count))
+  (selection-first--execute-object-recipe
+   (selection-first--object-recipe kind inner extend count) t))
+
+(defun selection-first-repeat-object ()
+  "Repeat the last successful object selection at current directed cursors."
+  (interactive)
+  (unless (selection-first--valid-object-recipe-p
+           selection-first--last-object-recipe)
+    (user-error "No successful text-object selection to repeat"))
+  (selection-first--execute-object-recipe
+   (copy-sequence selection-first--last-object-recipe)))
+
+(defconst selection-first--object-grammar
+  (cl-loop
+   for (prefix inner extend label action) in selection-first--object-prefixes
+   append
+   (cl-loop
+    for (suffix kind description) in selection-first--object-suffixes
+    for command = (intern (format "selection-first-object-%s-%s-%s"
+                                  (downcase label) action kind))
+    do (let ((captured-kind kind) (captured-inner inner)
+             (captured-extend extend))
+         (defalias command
+           (lambda (&optional count)
+             (interactive "p")
+             (selection-first-select-object
+              captured-kind captured-inner captured-extend count))
+           (format "%s-select %s for every selection."
+                   label description)))
+    collect (list (concat prefix " " suffix) command "Object"
+                  (format "%s %s (%s)" label description action))))
+  "Generated closed object grammar entries.")
+
 (defconst selection-first--grammar
-  '(("d" selection-first-backward-char "Move" "Select previous character")
+  (append
+   '(("d" selection-first-backward-char "Move" "Select previous character")
     ("n" selection-first-forward-char "Move" "Select next character")
     ("f" selection-first-find-forward "Find" "Find forward including target")
     ("F" selection-first-find-forward-extend "Find" "Extend find forward including target")
@@ -1814,7 +1935,9 @@ invoke or replay `self-insert-command'."
     ("C-g" selection-first-collapse "Exit" "Collapse to primary selection")
     (":" selection-first-native-key-once "Native" "Native key sequence once")
     ("M-x" selection-first-native-once "Native" "Native command by name once")
-    ("?" selection-first-describe-bindings "Help" "Show selection-first bindings"))
+    ("?" selection-first-describe-bindings "Help" "Show selection-first bindings")
+    ("M-o" selection-first-repeat-object "Object" "Repeat last successful object selection"))
+   selection-first--object-grammar)
   "Canonical normal-state grammar: key, command, category, and description.")
 
 (defvar selection-first--normal-commands nil

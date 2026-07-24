@@ -3,6 +3,7 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'selection-first)
+(require 'selection-first-task15-test)
 (require 'org)
 (require 'org-indent)
 
@@ -2375,8 +2376,8 @@
                                      #'command-execute))
             (should (eq (key-binding (kbd "n")) #'selection-first-forward-char))
             (should (eq (key-binding (kbd "a")) #'selection-first-append))
-            (should (eq (key-binding (kbd "z"))
-                        #'selection-first-undefined-key))
+            (should (keymapp (key-binding (kbd "z"))))
+            (should (commandp (key-binding (kbd "z w"))))
             (should (eq (key-binding (kbd "C-k")) #'kill-line))
             (insert "abc")
             (goto-char (point-min))

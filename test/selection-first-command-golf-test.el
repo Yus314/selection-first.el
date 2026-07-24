@@ -358,7 +358,8 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
                                     (lambda (case) (eq (plist-get case :status) 'specified))
                                     selection-first-command-golf-corpus))
                            (mapcar (lambda (record) (alist-get 'id record)) records)))
-            (should (equal '("l") (alist-get 'events (car records))))))
+            (should (equal '("<a-i>" "w")
+                           (alist-get 'events (car records))))))
       (delete-file path))))
 
 (ert-deftest selection-first-command-golf-report-executes-and-asserts-corpus ()

@@ -4,13 +4,22 @@ This harness maintains a finite inventory of required editing tasks. It does **n
 
 ## Honest coverage states
 
-The current corpus has 84 required cases (82 named task requirements plus two
-measured count variants):
+The current corpus has 86 required cases (the prior 84 plus explicit inner and
+whole grave-quoted-string contracts):
 
-- **27 specified and executable contracts**: the prior twenty-six plus Unicode character replacement;
-- **57 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
+- **39 specified and executable contracts**: the prior twenty-seven plus twelve conservative Tier D object contracts;
+- **47 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
 
-Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 27 executable counts and separately reports `provisional_requirements: 57`.
+Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 39 executable counts and separately reports `provisional_requirements: 47`.
+
+Task 15 promotes two-event contracts for inner/whole `word` and `WORD`, double
+and grave quotes, and parentheses, brackets, braces, and angle brackets.  All
+twelve use executable pinned-Kakoune oracles and have zero positive event-count
+delta.  Single quotes remain provisional because the pinned object-input route
+did not produce a reviewed non-interactive oracle.  `object-repeat` also remains
+provisional: Kakoune documents `<a-.>`, but the pinned dummy-UI `execute-keys`
+transport times out for both object repeat and the documented `fl<a-.>` find
+sequence, so the runner cannot honestly certify it yet.
 
 Task 13 adds immutable planners for swap case, character replacement, adjacent
 paste, line-edge insertion, open-line, trim, join, indentation, and typed-vector
