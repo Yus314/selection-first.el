@@ -789,5 +789,111 @@
        (selection-batch-test--snapshot (current-buffer) '((x 1 2)) 'x))
       (should (selection-batch-active-p)))))
 
+(ert-deftest selection-batch-task8-line-and-buffer-transforms-are-half-open ()
+  (selection-batch-test--with-buffer "αβ\nlast"
+    (let ((forward (selection-batch-test--snapshot
+                    (current-buffer) '((a 2 2)) 'a)))
+      (should (equal '((a 2 1))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-line-boundary
+                       forward 'beginning nil))))
+      (should (equal '((a 2 3))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-line-boundary
+                       forward 'end nil))))
+      (should (equal '((a 2 1))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-line-boundary
+                       (selection-batch-test--snapshot
+                        (current-buffer) '((a 2 3)) 'a)
+                       'beginning t)))))
+    (let ((backward (selection-batch-test--snapshot
+                     (current-buffer) '((a 2 1)) 'a)))
+      (should (equal '((a 3 1))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-whole-lines backward nil))))
+      (should (equal '((a 4 1))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-whole-lines backward t)))))
+    (let ((final (selection-batch-test--snapshot
+                  (current-buffer) '((a 8 4)) 'a)))
+      (should (equal '((a 8 4))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-whole-lines final t)))))
+    (save-restriction
+      (narrow-to-region 4 8)
+      (let ((narrowed (selection-batch-test--snapshot
+                       (current-buffer) '((p 5 4) (s 6 7)) 'p)))
+        (should (equal '((p 8 4))
+                       (selection-batch-test--triples
+                        (selection-batch-transform-whole-buffer narrowed))))
+        (should (eq 'p (selection-batch-snapshot-primary-id
+                        (selection-batch-transform-whole-buffer narrowed))))))))
+
+(ert-deftest selection-batch-task8-empty-buffer-and-eof-lines ()
+  (selection-batch-test--with-buffer ""
+    (let ((snapshot (selection-batch-test--snapshot
+                     (current-buffer) '((p 1 1)) 'p)))
+      (dolist (transform (list (lambda (value)
+                                (selection-batch-transform-whole-lines value nil))
+                              (lambda (value)
+                                (selection-batch-transform-whole-lines value t))
+                              #'selection-batch-transform-whole-buffer))
+        (should (equal '((p 1 1))
+                       (selection-batch-test--triples
+                        (funcall transform snapshot))))))))
+
+(ert-deftest selection-batch-task8-collapse-preserves-ids-and-rejects-duplicates ()
+  (selection-batch-test--with-buffer "abcdef"
+    (let ((snapshot (selection-batch-test--snapshot
+                     (current-buffer) '((a 1 3) (b 5 3) (c 4 6)) 'b)))
+      (should-error (selection-batch-transform-collapse-cursors snapshot)
+                    :type 'user-error))
+    (let* ((snapshot (selection-batch-test--snapshot
+                      (current-buffer) '((a 1 2) (b 4 3) (c 4 6)) 'b))
+           (collapsed (selection-batch-transform-collapse-cursors snapshot)))
+      (should (equal '((a 2 2) (b 3 3) (c 6 6))
+                     (selection-batch-test--triples collapsed)))
+      (should (eq 'b (selection-batch-snapshot-primary-id collapsed)))
+      (should-not (equal (selection-batch-test--triples collapsed)
+                         (selection-batch-test--triples
+                          (selection-batch-transform-reverse snapshot)))))))
+
+(ert-deftest selection-batch-task8-explicit-merge-policies-distinguish-adjacency ()
+  (selection-batch-test--with-buffer "abcdefghij"
+    (let ((snapshot (selection-batch-test--snapshot
+                     (current-buffer) '((a 1 3) (b 3 5) (c 4 7)) 'b)))
+      (should (equal '((a 1 3) (b 3 7))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-merge-overlapping snapshot))))
+      (should (equal '((b 1 7))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-merge-contiguous snapshot))))
+      (should (eq 'b (selection-batch-snapshot-primary-id
+                      (selection-batch-transform-merge-contiguous snapshot)))))))
+
+(ert-deftest selection-batch-task8-primary-transforms-preserve-survivors-and-wrap ()
+  (selection-batch-test--with-buffer "abcdef"
+    (let* ((snapshot (selection-batch-test--snapshot
+                      (current-buffer) '((a 1 2) (b 4 3) (c 5 6)) 'c))
+           (kept (selection-batch-transform-keep-primary snapshot))
+           (dropped (selection-batch-transform-drop-primary snapshot)))
+      (should (equal '((c 5 6)) (selection-batch-test--triples kept)))
+      (should (equal '((a 1 2) (b 4 3))
+                     (selection-batch-test--triples dropped)))
+      (should (eq 'a (selection-batch-snapshot-primary-id dropped)))
+      (let ((seen nil) (current dropped))
+        (dotimes (_ (length (selection-batch-snapshot-selections dropped)))
+          (push (selection-batch-snapshot-primary-id current) seen)
+          (setq current (selection-batch-transform-rotate-primary current)))
+        (should (equal '(a b) (sort seen
+                                    (lambda (left right)
+                                      (string< (symbol-name left)
+                                               (symbol-name right))))))))
+    (should-error
+     (selection-batch-transform-drop-primary
+      (selection-batch-test--snapshot (current-buffer) '((only 1 2)) 'only))
+     :type 'user-error)))
+
 (provide 'selection-batch-core-test)
 ;;; selection-batch-core-test.el ends here

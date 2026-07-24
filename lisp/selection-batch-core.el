@@ -664,6 +664,15 @@ Adjacency and empty selections are not overlaps."
        (< (selection-batch-selection-beginning right)
           (selection-batch-selection-end left))))
 
+(defun selection-batch--overlap-or-contiguous-p (left right)
+  "Return non-nil when nonempty LEFT and RIGHT overlap or are adjacent."
+  (and (not (selection-batch-selection-empty-p left))
+       (not (selection-batch-selection-empty-p right))
+       (<= (selection-batch-selection-beginning left)
+           (selection-batch-selection-end right))
+       (<= (selection-batch-selection-beginning right)
+           (selection-batch-selection-end left))))
+
 (defun selection-batch--choose-primary (old-selections new-selections old-primary)
   "Choose a deterministic primary after filtering OLD-SELECTIONS.
 Prefer OLD-PRIMARY, then the next retained logical selection, then previous."
@@ -699,12 +708,13 @@ Prefer OLD-PRIMARY, then the next retained logical selection, then previous."
 
 (defun selection-batch-normalize (snapshot &optional overlap-policy)
   "Purely normalize SNAPSHOT according to OVERLAP-POLICY.
-POLICY is `reject' (the default) or `merge'.  Exact endpoint duplicates are
-always removed.  Return a `selection-batch-normalization' containing a fresh
-snapshot and diagnostics."
+POLICY is `reject' (the default), `merge', or `merge-contiguous'.  `merge'
+combines overlap only; `merge-contiguous' also combines adjacency.  Exact
+endpoint duplicates are always removed.  Return a `selection-batch-normalization'
+containing a fresh snapshot and diagnostics."
   (selection-batch--validate-snapshot snapshot)
   (setq overlap-policy (or overlap-policy 'reject))
-  (unless (memq overlap-policy '(reject merge))
+  (unless (memq overlap-policy '(reject merge merge-contiguous))
     (user-error "Unknown overlap policy: %S" overlap-policy))
   (let* ((original (selection-batch--snapshot-selections snapshot))
          (primary-id (selection-batch-snapshot-primary-id snapshot))
@@ -747,9 +757,13 @@ snapshot and diagnostics."
          ((selection-batch-selection-empty-p (cdr item))
           (push (list item) groups))
          ((and current
-               (cl-some (lambda (member)
-                          (selection-batch--overlap-p (cdr member) (cdr item)))
-                        current))
+               (cl-some
+                (lambda (member)
+                  (funcall (if (eq overlap-policy 'merge-contiguous)
+                               #'selection-batch--overlap-or-contiguous-p
+                             #'selection-batch--overlap-p)
+                           (cdr member) (cdr item)))
+                current))
           (setq current (append current (list item))))
          (t
           (when current (push current groups))
@@ -1113,9 +1127,126 @@ existing selections keep their IDs and direction, and output is in buffer order.
                :cursor (selection-batch-snapshot-selection-anchor selection)))
             (append (selection-batch--snapshot-selections snapshot) nil)))))
 
-(defun selection-batch-transform-merge (snapshot)
-  "Merge overlapping selections in SNAPSHOT."
+(defun selection-batch--map-transform (snapshot function)
+  "Return SNAPSHOT with FUNCTION purely mapped over its selections."
+  (selection-batch--copy-snapshot
+   snapshot
+   (vconcat (mapcar function
+                    (append (selection-batch--snapshot-selections snapshot) nil)))))
+
+(defun selection-batch-transform-line-boundary (snapshot boundary extend)
+  "Move each SNAPSHOT cursor to logical line BOUNDARY.
+BOUNDARY is `beginning' or `end'.  Retain anchors when EXTEND is non-nil;
+otherwise select from the old directed cursor to the boundary."
+  (unless (memq boundary '(beginning end))
+    (user-error "Unknown logical line boundary: %S" boundary))
+  (with-current-buffer (selection-batch-snapshot-buffer snapshot)
+    (selection-batch--map-transform
+     snapshot
+     (lambda (selection)
+       (let ((cursor (selection-batch-snapshot-selection-cursor selection)))
+         (save-excursion
+           (goto-char cursor)
+           (let ((target (if (eq boundary 'beginning)
+                             (line-beginning-position)
+                           (line-end-position))))
+             (selection-batch-snapshot-selection-create
+              :id (selection-batch-snapshot-selection-id selection)
+              :anchor (if extend
+                          (selection-batch-snapshot-selection-anchor selection)
+                        cursor)
+              :cursor target))))))))
+
+(defun selection-batch-transform-whole-lines (snapshot include-newline)
+  "Expand each SNAPSHOT selection to its cursor's whole logical line.
+Exclude the newline unless INCLUDE-NEWLINE is non-nil and one is accessible.
+Preserve each selection's ID and direction."
+  (with-current-buffer (selection-batch-snapshot-buffer snapshot)
+    (selection-batch--map-transform
+     snapshot
+     (lambda (selection)
+       (save-excursion
+         (goto-char (selection-batch-snapshot-selection-cursor selection))
+         (let* ((beginning (line-beginning-position))
+                (content-end (line-end-position))
+                (end (if (and include-newline (< content-end (point-max)))
+                         (1+ content-end)
+                       content-end))
+                (forward (selection-batch-selection-forward-p selection)))
+           (selection-batch-snapshot-selection-create
+            :id (selection-batch-snapshot-selection-id selection)
+            :anchor (if forward beginning end)
+            :cursor (if forward end beginning))))))))
+
+(defun selection-batch-transform-whole-buffer (snapshot)
+  "Select accessible buffer bounds as SNAPSHOT's directed primary only."
+  (with-current-buffer (selection-batch-snapshot-buffer snapshot)
+    (let* ((primary-id (selection-batch-snapshot-primary-id snapshot))
+           (primary (selection-batch--selection-by-id
+                     (selection-batch--snapshot-selections snapshot) primary-id))
+           (forward (selection-batch-selection-forward-p primary))
+           (beginning (point-min))
+           (end (point-max)))
+      (selection-batch--copy-snapshot
+       snapshot
+       (vector (selection-batch-snapshot-selection-create
+                :id primary-id
+                :anchor (if forward beginning end)
+                :cursor (if forward end beginning)))
+       primary-id))))
+
+(defun selection-batch-transform-collapse-cursors (snapshot)
+  "Collapse every SNAPSHOT selection to its directed cursor.
+Signal before returning a candidate if two source selections share a cursor;
+cardinality, IDs, order, and primary are otherwise preserved."
+  (let ((seen (make-hash-table :test #'eql)))
+    (selection-batch--map-transform
+     snapshot
+     (lambda (selection)
+       (let ((cursor (selection-batch-snapshot-selection-cursor selection)))
+         (when (gethash cursor seen)
+           (user-error "Cursor collapse would create duplicate carets"))
+         (puthash cursor t seen)
+         (selection-batch-snapshot-selection-create
+          :id (selection-batch-snapshot-selection-id selection)
+          :anchor cursor :cursor cursor))))))
+
+(defun selection-batch-transform-keep-primary (snapshot)
+  "Return SNAPSHOT containing only its primary selection."
+  (let* ((primary-id (selection-batch-snapshot-primary-id snapshot))
+         (primary (selection-batch--selection-by-id
+                   (selection-batch--snapshot-selections snapshot) primary-id)))
+    (selection-batch--copy-snapshot snapshot (vector primary) primary-id)))
+
+(defun selection-batch-transform-drop-primary (snapshot)
+  "Drop SNAPSHOT's primary and make its next logical selection primary.
+The successor wraps from the final selection to the first."
+  (let* ((selections (append (selection-batch--snapshot-selections snapshot) nil))
+         (count (length selections))
+         (primary-id (selection-batch-snapshot-primary-id snapshot)))
+    (when (= count 1)
+      (user-error "Cannot drop the sole selection"))
+    (let* ((index (cl-position primary-id selections
+                               :key #'selection-batch-snapshot-selection-id
+                               :test #'equal))
+           (successor (nth (mod (1+ index) count) selections))
+           (survivors (cl-remove primary-id selections
+                                 :key #'selection-batch-snapshot-selection-id
+                                 :test #'equal)))
+      (selection-batch--copy-snapshot
+       snapshot (vconcat survivors)
+       (selection-batch-snapshot-selection-id successor)))))
+
+(defun selection-batch-transform-merge-overlapping (snapshot)
+  "Merge overlapping selections in SNAPSHOT, but not adjacent selections."
   (selection-batch-normalize-snapshot snapshot 'merge))
+
+(defun selection-batch-transform-merge-contiguous (snapshot)
+  "Merge overlapping or adjacent selections in SNAPSHOT."
+  (selection-batch-normalize-snapshot snapshot 'merge-contiguous))
+
+(defalias 'selection-batch-transform-merge
+  #'selection-batch-transform-merge-overlapping)
 
 (defun selection-batch-transform-rotate-primary (snapshot &optional backward)
   "Rotate SNAPSHOT primary one logical step, BACKWARD when non-nil."
