@@ -20,14 +20,22 @@
         (error "Event token must decode to exactly one input event: %S" token))))
   (length events))
 
+(defconst selection-first-command-golf-shifted-symbol-events
+  '("~" "!" "@" "#" "$" "%" "<percent>" "^" "&" "*"
+    "(" ")" "_" "+" "{" "}" "|" ":" "\"" "<" ">" "?")
+  "Canonical US-keyboard event tokens that require Shift.")
+
+(defun selection-first-command-golf--modified-event-p (token)
+  "Return non-nil when canonical event TOKEN uses a modifier."
+  (let ((case-fold-search nil))
+    (or (string-match-p "\\`[CMSAHs]-" token)
+        (string-match-p "\\`<[acms]-" token)
+        (string-match-p "\\`[[:upper:]]\\'" token)
+        (member token selection-first-command-golf-shifted-symbol-events))))
+
 (defun selection-first-command-golf-modified-count (events)
   (selection-first-command-golf-event-count events)
-  (cl-count-if (lambda (token)
-                 (let ((case-fold-search nil))
-                   (or (string-match-p "\\`[CMSAHs]-" token)
-                       (string-match-p "\\`<[acms]-" token)
-                       (string-match-p "\\`[[:upper:]]\\'" token))))
-               events))
+  (cl-count-if #'selection-first-command-golf--modified-event-p events))
 
 (defun selection-first-command-golf-prefix-transitions (events)
   (selection-first-command-golf-event-count events)
@@ -258,6 +266,13 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
   (should (= 3 (selection-first-command-golf-event-count '("SPC" "a" "M-x"))))
   (should (= 1 (selection-first-command-golf-modified-count '("SPC" "a" "M-x"))))
   (should (= 0 (selection-first-command-golf-modified-count '("g" "f" "RET"))))
+  (should (= 1 (selection-first-command-golf-modified-count '("U"))))
+  (should (= 1 (selection-first-command-golf-modified-count '("~"))))
+  (should (= 1 (selection-first-command-golf-modified-count '("<percent>"))))
+  (should (= 1 (selection-first-command-golf-modified-count '("_"))))
+  (should (= 0 (selection-first-command-golf-modified-count '("`"))))
+  (should (= 1 (selection-first-command-golf-modified-count '("M-l"))))
+  (should (= 1 (selection-first-command-golf-modified-count '("<a-s>"))))
   (should (= 1 (selection-first-command-golf-prefix-transitions '("SPC" "a"))))
   ;; A packed token used to under-count as one and diagnostics accepted it too.
   (dolist (fn '(selection-first-command-golf-event-count
@@ -540,6 +555,8 @@ No Lisp forms or shell fragments are serialized."
                     (selection_first_count . ,sc) (kakoune_count . ,kc) (delta . ,delta)
                     (selection_first_modified . ,(selection-first-command-golf-modified-count sf-events))
                     (selection_first_prefixes . ,(selection-first-command-golf-prefix-transitions sf-events))
+                    (kakoune_modified . ,(selection-first-command-golf-modified-count k-events))
+                    (kakoune_prefixes . ,(selection-first-command-golf-prefix-transitions k-events))
                     (kakoune_provenance . "executable")
                     (minimality . ,(symbol-name (plist-get (plist-get kak :minimality) :status)))
                     (result_digest . ,digest))))

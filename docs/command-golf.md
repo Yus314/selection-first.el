@@ -62,7 +62,7 @@ Changing a specified event, fixture, or expected state therefore fails report mo
 
 Every observable is `strict`, `semantic`, or `ignored` with a reason. Kakoune frontend mode is currently ignored because it is not reliably extracted; output never presents a fabricated measured mode. The registered `directed-cursor-locations` pure oracle has direction-aware raw-state tests for both editor representations, including one-character, wider, BOF/EOL/EOF, backward, and Unicode character-offset examples. No current executable contract uses semantic equivalence. Until reliable raw semantic state (including primary identity) is exported by both runners, schema validation rejects every semantic corpus record rather than accepting an unexercised claim.
 
-JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. The eight executable records have zero positive deltas: two are -1 and six are 0. The release gate remains blocked by 73 provisional requirements.
+JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Reports publish modifier and prefix diagnostics for both editors. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The eight executable records have zero positive deltas: two are -1 and six are 0. The release gate remains blocked by 73 provisional requirements.
 
 ## Corpus maintenance
 
