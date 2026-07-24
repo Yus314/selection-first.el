@@ -138,23 +138,23 @@ make test
 make compile
 make benchmark
 make smoke
-make golf                    # Phase 0 report; required gaps stay visible
-./scripts/command-golf.sh --strict  # release gate; expected to fail at checkpoint
+make golf                    # JSONL report; required gaps stay visible
+make command-golf            # CI metric gate; fails only on positive executable deltas
+make command-golf-table      # human table on stdout (never mixed with JSONL)
+./scripts/command-golf.sh --strict  # release gate; expected exit 1 at checkpoint
 nix flake check path:.
 ```
 
 The command-golf task inventory and pinned Kakoune runner are documented in
-[`docs/command-golf.md`](docs/command-golf.md). At the Task 12 checkpoint the
-corpus contains 84 cases: 26 contracts are specified/executable and 58 remain
-provisional. Task 12 promotes typed repeat-insert and repeat-append after exact
-pinned Kakoune execution; each is four events in both editors with delta zero.
-Repeat-change remains provisional because the exact pinned Kakoune result is
-`XbX\n` while selection-first produces `XX\n` for the reviewed fixture.
-Report mode executes and checks all 26 contracts. Repeat insert/append explicitly
-ignore cross-editor undo because Emacs uses two units where pinned Kakoune uses
-one; strict ERT proves both Emacs undo steps. Strict mode is the
-intentionally blocked release gate. This is not a parity claim. Neither mode
-loads personal Kakoune configuration.
+[`docs/command-golf.md`](docs/command-golf.md). At the Task 16 checkpoint the
+corpus contains 86 requirements: 39 are specified/executable and 47 remain
+provisional. All executable cases run in both editors against the pinned
+Kakoune baseline and currently have zero positive event-count deltas. The JSONL
+summary reports the efficiency metric separately from the incomplete parity
+claim: the metric gate passes, while provisional requirements keep the release
+claim blocked. Strict mode therefore intentionally exits 1. This is not a
+parity claim. Neither mode loads personal Kakoune configuration, and all
+manifests and reports are written under a temporary directory.
 
 The benchmark gates are regression guards, not cross-machine latency promises.
 For an isolated subjective check of native cursors, directed endpoints, and

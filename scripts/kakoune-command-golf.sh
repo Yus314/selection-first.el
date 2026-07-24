@@ -13,22 +13,26 @@ timeout_bin=$(command -v timeout)
   printf 'KAKOUNE override is forbidden: executable provenance must come from the pinned flake derivation\n' >&2
   exit 2
 }
-out=$(nix build "path:${root}#kakoune-command-golf" --no-link --print-out-paths)
-source_out=$(nix build "path:${root}#kakoune-command-golf-source" --no-link --print-out-paths)
-drv=$(nix path-info --derivation "$out")
-source_drv=$(nix path-info --derivation "$source_out")
-source_drv_name=${source_drv#/nix/store/}
-[[ $(realpath "$out/bin/kak") == "$out"/* ]] || {
-  printf 'Kakoune executable is outside the pinned package output\n' >&2
-  exit 2
-}
-nix derivation show "$drv" | jq -e --arg source_drv "$source_drv_name" \
-  '.derivations | to_entries | length == 1
-   and (.[0].value.inputs.drvs | has($source_drv))' >/dev/null || {
-  printf 'Kakoune derivation does not reference the pinned fixed-output source derivation\n' >&2
-  exit 2
-}
-kak="$out/bin/kak"
+if [[ ${SELECTION_FIRST_GOLF_PINNED_ENV:-} == 1 && -n ${NIX_BUILD_TOP:-} ]]; then
+  kak=$(command -v kak) || { printf 'pinned Kakoune is absent from the gate environment\n' >&2; exit 2; }
+else
+  out=$(nix build "path:${root}#kakoune-command-golf" --no-link --print-out-paths)
+  source_out=$(nix build "path:${root}#kakoune-command-golf-source" --no-link --print-out-paths)
+  drv=$(nix path-info --derivation "$out")
+  source_drv=$(nix path-info --derivation "$source_out")
+  source_drv_name=${source_drv#/nix/store/}
+  [[ $(realpath "$out/bin/kak") == "$out"/* ]] || {
+    printf 'Kakoune executable is outside the pinned package output\n' >&2
+    exit 2
+  }
+  nix derivation show "$drv" | jq -e --arg source_drv "$source_drv_name" \
+    '.derivations | to_entries | length == 1
+     and (.[0].value.inputs.drvs | has($source_drv))' >/dev/null || {
+    printf 'Kakoune derivation does not reference the pinned fixed-output source derivation\n' >&2
+    exit 2
+  }
+  kak="$out/bin/kak"
+fi
 version=$($kak -version)
 actual=${version##* }
 actual=${actual#v}
@@ -59,7 +63,7 @@ for ((index=0; index<count; index++)); do
     printf '%s: unsafe selection descriptor\n' "$id" >&2; exit 2;
   }
   while IFS= read -r event; do
-    [[ $event == '~' || $event == '`' || $event == '"' ||
+    [[ $event == '~' || $event == '`' || $event == '"' || $event == 'λ' ||
        $event == '(' || $event == ')' || $event == '[' || $event == ']' ||
        $event == '{' || $event == '}' || $event == '<' || $event == '>' ||
        $event =~ ^[[:alnum:]_.,%+/@\<\>\;*=-]+$ ]] || {

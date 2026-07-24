@@ -1,4 +1,4 @@
-.PHONY: test compile benchmark smoke golf check
+.PHONY: test compile benchmark smoke golf command-golf command-golf-table check
 
 test:
 	./scripts/test.sh
@@ -15,4 +15,10 @@ smoke:
 golf:
 	./scripts/command-golf.sh
 
-check: test compile smoke benchmark
+command-golf:
+	./scripts/command-golf.sh --check
+
+command-golf-table:
+	./scripts/command-golf.sh --table
+
+check: test compile smoke benchmark command-golf

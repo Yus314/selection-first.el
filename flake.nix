@@ -75,6 +75,16 @@
         let
           pkgs = pkgsFor system;
           emacs = pkgs.emacs-unstable-pgtk;
+          kakouneCommandGolfSource = pkgs.fetchFromGitHub {
+            owner = "mawww";
+            repo = "kakoune";
+            rev = "018d402301696834f4ff8443b3cd3df70c13a137";
+            hash = "sha256-ha9B0BrckJa4SmR2niEcE869H2LF5XSfvxEiSE3UFqg=";
+          };
+          kakouneCommandGolf = pkgs.kakoune-unwrapped.overrideAttrs (_old: {
+            version = "018d402301696834f4ff8443b3cd3df70c13a137";
+            src = kakouneCommandGolfSource;
+          });
           runGate = name: command: pkgs.runCommandLocal name { nativeBuildInputs = [ emacs ]; } ''
             cd ${self}
             ${pkgs.bash}/bin/bash ${command}
@@ -86,6 +96,26 @@
           ert = runGate "selection-first-ert" "scripts/test.sh";
           smoke = runGate "selection-first-smoke" "scripts/smoke.sh";
           benchmark = runGate "selection-first-benchmark" "scripts/benchmark.sh";
+          command-golf = pkgs.runCommandLocal "selection-first-command-golf" {
+            nativeBuildInputs = [
+              emacs
+              kakouneCommandGolf
+              pkgs.bash
+              pkgs.coreutils
+              pkgs.jq
+            ];
+          } ''
+            cd ${self}
+            export SELECTION_FIRST_GOLF_NIX_ENV=1
+            export SELECTION_FIRST_GOLF_PINNED_ENV=1
+            ${pkgs.bash}/bin/bash scripts/command-golf.sh --check > "$TMPDIR/report.jsonl"
+            ${pkgs.jq}/bin/jq -e 'select(.type == "summary") |
+              .required_inventory == 86 and .specified == 39 and
+              .provisional_requirements == 47 and .positive_deltas == 0 and
+              .metric_gate == "pass" and .parity_claim == "blocked"' \
+              "$TMPDIR/report.jsonl" >/dev/null
+            touch "$out"
+          '';
           installed =
             let
               package = self.packages.${system}.default;
@@ -113,6 +143,7 @@
               pkgs.bash
               pkgs.coreutils
               pkgs.jq
+              self.packages.${system}.kakoune-command-golf
             ];
           };
         }

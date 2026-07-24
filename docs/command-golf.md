@@ -198,8 +198,9 @@ Minimality metadata is attached only to specified executable records. Every exec
 ## Execution and observables
 
 ```sh
-make golf
-./scripts/command-golf.sh
+make golf                 # JSONL only
+make command-golf         # executable metric gate (positive deltas fail)
+make command-golf-table   # human TSV table only
 ./scripts/command-golf.sh --strict   # expected exit 1 at this checkpoint
 ```
 
@@ -213,15 +214,31 @@ Changing a specified event, fixture, or expected state therefore fails report mo
 
 Every observable is `strict`, `semantic`, or `ignored` with a reason. Kakoune frontend mode is currently ignored because it is not reliably extracted; output never presents a fabricated measured mode. The registered `directed-cursor-locations` pure oracle has direction-aware raw-state tests for both editor representations, including one-character, wider, BOF/EOL/EOF, backward, and Unicode character-offset examples. No current executable contract uses semantic equivalence. Until reliable raw semantic state (including primary identity) is exported by both runners, schema validation rejects every semantic corpus record rather than accepting an unexercised claim.
 
-JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Reports publish modifier and prefix diagnostics for both editors. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 26 executable records have zero positive deltas: two are -1 and twenty-four are 0. The release gate remains blocked by 58 provisional requirements.
+JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Each executable record publishes both complete event arrays, counts and delta, modifier and prefix diagnostics for both editors, both executable provenance values, and each editor's minimality status, basis, comparator revision, and review revision. An absent independent review is encoded as JSON `null`, never invented. The result digest binds the record to the executable semantic manifest. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 39 executable records currently have zero positive deltas. The summary is `required_inventory: 86`, `specified: 39`, `provisional_requirements: 47`, and `positive_deltas: 0`. Thus `metric_gate` passes while `parity_claim` and `release_gate` remain blocked by the 47 visible requirements. The dedicated table command renders the same records without contaminating JSONL consumers.
 
 ## Corpus maintenance
 
+### Update the pinned Kakoune baseline
+
+1. Choose an immutable Kakoune commit and update every revision copy: `selection-first-command-golf-kakoune-revision` in the corpus, `revision` in `scripts/kakoune-command-golf.sh`, and both `rev`/`hash` package definitions in `flake.nix`.
+2. Rebuild with `nix build path:.#kakoune-command-golf --no-link` and run `make golf`. Never update expected outcomes merely to silence a mismatch; inspect every changed raw descriptor and observable.
+3. Run `make test`, `make command-golf`, and `nix flake check path:.`, then commit the baseline, corpus/oracle changes, and review evidence together.
+
+### Review a shorter sequence
+
+Reproduce the candidate with the pinned runner and the exact existing fixture and observables. If it is shorter and equivalent, replace the full Kakoune event array immediately, update the honest minimality status/basis, and set `review-revision` only after an independent review artifact or commit actually exists. Re-run the JSONL report and inspect the changed result digest; do not retain a longer comparator to make the delta look better.
+
+### Add a case
+
+Add the required ID to `selection-first-command-golf--required-inventory`, then add a specified corpus record only when it has a task-specific fixture and variants, complete selection-first and Kakoune event arrays (payload, confirmation, prefixes, and exits included), exact initial/raw/expected state, executable provenance, observable policies, and honest minimality evidence. Run the focused ERT, `make golf`, and `make command-golf`; the required inventory and specified totals must change together only when the contract is executable.
+
+### Defer or keep a provisional requirement
+
+Keep the inventory entry in place. Use `provisional` when the executable contract is not ready, or `deferred` only with a concrete reason and contract on both editor records; attach no events, counts, oracle, or minimality metadata. Both statuses remain visible in `provisional_requirements`, block `parity_claim`/strict release, and are never deleted or converted merely to make a gate green.
+
 - Keep every required task visible; do not defer or remove hard tasks to make a gate green.
-- Promote a provisional requirement only after adding task-specific fixture/variants, initial state, complete events (including payload and exits), expected raw/canonical outcomes, executable extraction, and honest minimality evidence.
 - Populate `review-revision` only with a real independent review artifact or Git commit.
-- A discovered shorter pinned Kakoune sequence must replace the comparator immediately.
-- Do not claim parity while any required inventory item is provisional or any executable delta is positive.
+- Do not claim parity while any required inventory item is provisional/deferred or any executable delta is positive.
 
 ## Key allocation checkpoint
 
