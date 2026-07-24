@@ -1442,9 +1442,19 @@ invoke or replay `self-insert-command'."
                   selection-first-batch-delete-forward
                   selection-first-exit-batch-insert)))
 
+(defun selection-first--numeric-prefix-command-p (command)
+  "Return non-nil when COMMAND only accumulates a numeric prefix.
+These commands are frontend-owned intermediate routing states.  The eventual
+target command still crosses the normal owned/native boundary."
+  (memq command '(digit-argument
+                  negative-argument
+                  universal-argument
+                  universal-argument-more)))
+
 (defun selection-first--normal-command-p (command)
   "Return non-nil when COMMAND resolves to frontend-owned normal behavior."
-  (or (memq command selection-first--normal-commands)
+  (or (selection-first--numeric-prefix-command-p command)
+      (memq command selection-first--normal-commands)
       (and (symbolp command)
            (condition-case nil
                (let ((resolved (indirect-function command)))

@@ -3183,5 +3183,44 @@
       (execute-kbd-macro (kbd "M-2 f x")))
     (should (equal '((0 1 6)) (selection-first-test--triples)))))
 
+(ert-deftest selection-first-task11-plural-real-numeric-prefix-keeps-session-atomic ()
+  (selection-first-test--with-buffer "abcdefghijklmnop"
+    (selection-first-install-ranges '((a 1 2) (b 4 5)) 'b)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "M-2 n")))
+    (should (selection-first--own-session-p))
+    (should (equal '((a 3 4) (b 6 7))
+                   (selection-first-test--triples)))
+    (should (= 1 (length selection-first--selection-history))))
+  (selection-first-test--with-buffer "abcdefghijklmnop"
+    (selection-first-install-ranges '((a 1 2) (b 4 5)) 'b)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "C-u 2 n")))
+    (should (selection-first--own-session-p))
+    (should (equal '((a 3 4) (b 6 7))
+                   (selection-first-test--triples))))
+  (selection-first-test--with-buffer "a-x-x-x--a-x-x-x"
+    (selection-first-install-ranges '((a 1 2) (b 10 11)) 'b)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "M-2 f x")))
+    (should (selection-first--own-session-p))
+    (should (equal '((a 1 6) (b 10 15))
+                   (selection-first-test--triples)))
+    (should (= 1 (length selection-first--selection-history))))
+  (selection-first-test--with-buffer "abcdef"
+    (selection-first-install-ranges '((a 1 2) (b 4 5)) 'b)
+    (let ((before (selection-first-test--selection-state))
+          (history (copy-sequence selection-first--selection-history)))
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (should-error (execute-kbd-macro (kbd "M-0 n"))
+                      :type 'user-error))
+      (should (selection-first--own-session-p))
+      (should (equal before (selection-first-test--selection-state)))
+      (should (equal history selection-first--selection-history)))))
+
 (provide 'selection-first-test)
 ;;; selection-first-test.el ends here
