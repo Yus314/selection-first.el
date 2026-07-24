@@ -2620,5 +2620,52 @@
     (should (equal '((0 1 4) (1 8 11)) (selection-first-test--triples)))
     (should (= 1 (length selection-first--selection-history)))))
 
+(ert-deftest selection-first-split-lines-grammar-and-help ()
+  (should (eq (lookup-key selection-first-normal-map (kbd "l"))
+              #'selection-first-split-lines))
+  (with-temp-buffer
+    (let ((standard-output (current-buffer)))
+      (selection-first--print-help)
+      (should (string-match-p
+               "l[[:space:]]+Selection[[:space:]]+Split selections into logical lines"
+               (buffer-string))))))
+
+(ert-deftest selection-first-split-lines-singleton-and-plural-history ()
+  (selection-first-test--with-buffer "aa\nbb xx\nyy"
+    (selection-first-test--select 1 6)
+    (selection-first-split-lines)
+    (should (equal '((0 1 3) ("split-0" 4 6))
+                   (selection-first-test--triples)))
+    (should (= 1 (length selection-first--selection-history)))
+    (selection-first-install-ranges '((a 1 6) (b 11 7)) 'b)
+    (setq selection-first--selection-history nil)
+    (selection-first-split-lines)
+    (should (equal '((a 1 3) ("split-0" 4 6)
+                     (b 9 7) ("split-1" 11 10))
+                   (selection-first-test--triples)))
+    (should (= 1 (length selection-first--selection-history)))
+    (should (eq 'b (selection-batch-snapshot-primary-id
+                    (selection-first-current-snapshot))))))
+
+(ert-deftest selection-first-split-lines-failure-is-atomic ()
+  (selection-first-test--with-buffer "aa\nbb"
+    (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
+    (selection-first-reverse)
+    (let ((before (selection-first-test--selection-state)))
+      (cl-letf (((symbol-function 'selection-batch-transform-split-lines)
+                 (lambda (_snapshot) (user-error "injected split failure"))))
+        (should-error (selection-first-split-lines) :type 'user-error))
+      (should (equal before (selection-first-test--selection-state))))))
+
+(ert-deftest selection-first-split-lines-dispatches-through-real-command-loop ()
+  (selection-first-test--with-buffer "aa\nbb"
+    (selection-first-test--select 1 6)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "l")))
+    (should (equal '((0 1 3) ("split-0" 4 6))
+                   (selection-first-test--triples)))
+    (should (= 1 (length selection-first--selection-history)))))
+
 (provide 'selection-first-test)
 ;;; selection-first-test.el ends here

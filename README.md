@@ -45,6 +45,7 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `]` / `[` | rotate primary to next / previous ordered selection, with wrap |
 | `SPC n` / `SPC p` / `SPC a` | gather next / previous / all equal occurrences |
 | `g` | gather regexp matches throughout accessible text |
+| `l` | split selections into logical-line content selections |
 | `SPC k` / `SPC d` | keep / drop selections matching a regexp |
 | `p` / `r` | atomic delete / fixed replace |
 | `c` | delete selections and enter interactive insertion |

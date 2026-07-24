@@ -536,6 +536,11 @@ each anchor; otherwise install an empty caret at each target."
   (interactive)
   (selection-first--apply-transform #'selection-batch-transform-reverse))
 
+(defun selection-first-split-lines ()
+  "Split every selection into logical-line content selections."
+  (interactive)
+  (selection-first--apply-transform #'selection-batch-transform-split-lines))
+
 (defun selection-first--rotate-primary (backward)
   "Rotate the plural primary, BACKWARD when non-nil; leave singleton state alone."
   (let ((snapshot (selection-first-current-snapshot)))
@@ -1117,6 +1122,7 @@ invoke or replay `self-insert-command'."
     ("b" selection-first-backward-word "Move" "Select to previous word boundary")
     ("w" selection-first-forward-word "Move" "Select to next word boundary")
     ("g" selection-first-gather-regexp "Gather" "Gather regexp matches in accessible text")
+    ("l" selection-first-split-lines "Selection" "Split selections into logical lines")
     (";" selection-first-reverse "Selection" "Reverse anchor and cursor")
     ("]" selection-first-primary-next "Selection" "Next primary (wrap)")
     ("[" selection-first-primary-previous "Selection" "Previous primary (wrap)")
