@@ -2667,5 +2667,54 @@
                    (selection-first-test--triples)))
     (should (= 1 (length selection-first--selection-history)))))
 
+(ert-deftest selection-first-merge-overlapping-grammar-and-help ()
+  (should (eq (lookup-key selection-first-normal-map (kbd "m"))
+              #'selection-first-merge-overlapping))
+  (with-temp-buffer
+    (let ((standard-output (current-buffer)))
+      (selection-first--print-help)
+      (should (string-match-p
+               "m[[:space:]]+Selection[[:space:]]+Merge overlapping selections"
+               (buffer-string))))))
+
+(ert-deftest selection-first-merge-overlapping-delegates-to-pure-transform ()
+  (let (seen)
+    (cl-letf (((symbol-function 'selection-first--apply-transform)
+               (lambda (transform &rest arguments)
+                 (setq seen (cons transform arguments))
+                 'merged)))
+      (should (eq 'merged (selection-first-merge-overlapping))))
+    (should (equal (list #'selection-batch-transform-merge) seen))))
+
+(ert-deftest selection-first-merge-overlapping-singleton-and-adjacent-plural-noop ()
+  (selection-first-test--with-buffer "abcdef"
+    (selection-first-test--select 1 3)
+    (selection-first-merge-overlapping)
+    (should (equal '((0 1 3)) (selection-first-test--triples)))
+    (should-not selection-first--selection-history)
+    (selection-first-install-ranges '((a 1 3) (b 3 5)) 'a)
+    (selection-first-merge-overlapping)
+    (should (equal '((a 1 3) (b 3 5)) (selection-first-test--triples)))
+    (should-not selection-first--selection-history)))
+
+(ert-deftest selection-first-merge-overlapping-failure-is-atomic ()
+  (selection-first-test--with-buffer "abcdef"
+    (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
+    (selection-first-reverse)
+    (let ((before (selection-first-test--selection-state)))
+      (cl-letf (((symbol-function 'selection-batch-transform-merge)
+                 (lambda (_snapshot) (user-error "injected merge failure"))))
+        (should-error (selection-first-merge-overlapping) :type 'user-error))
+      (should (equal before (selection-first-test--selection-state))))))
+
+(ert-deftest selection-first-merge-overlapping-dispatches-through-real-command-loop ()
+  (selection-first-test--with-buffer "abcdef"
+    (selection-first-install-ranges '((a 1 3) (b 3 5)) 'a)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "m")))
+    (should (equal '((a 1 3) (b 3 5)) (selection-first-test--triples)))
+    (should-not selection-first--selection-history)))
+
 (provide 'selection-first-test)
 ;;; selection-first-test.el ends here
