@@ -1040,5 +1040,160 @@
       :result (selection-batch-plan-test--selection 'a 1 2))
      :type 'user-error)))
 
+(ert-deftest selection-batch-plan-copies-bool-vectors-and-char-tables-deeply ()
+  (put 'selection-batch-test-table 'char-table-extra-slots 1)
+  (unwind-protect
+      (let* ((bits (make-bool-vector 4 nil))
+             (parent (make-char-table 'selection-batch-test-table '(parent)))
+             (table (make-char-table 'selection-batch-test-table '(default)))
+             (range (list 'range))
+             (extra (list 'extra))
+             (replacement (copy-sequence "X")))
+        (aset bits 1 t)
+        (set-char-table-parent table parent)
+        (set-char-table-range table '(?a . ?c) range)
+        (set-char-table-extra-slot table 0 extra)
+        (put-text-property 0 1 'payload (vector bits table) replacement)
+        (let* ((edit (selection-batch-edit-create
+                      :selection-id 'a :logical-index 0 :beginning 1 :end 1
+                      :replacement replacement
+                      :result (selection-batch-plan-test--selection 'a 1 1)))
+               (first (get-text-property
+                       0 'payload (selection-batch-edit-replacement edit)))
+               (first-bits (aref first 0))
+               (first-table (aref first 1)))
+          (aset bits 1 nil)
+          (setcar range 'source-corrupt)
+          (setcar extra 'source-corrupt)
+          (set-char-table-range table nil '(source-default))
+          (set-char-table-range parent nil '(source-parent))
+          (should (aref first-bits 1))
+          (should (equal '(range) (char-table-range first-table ?b)))
+          (should (equal '(extra) (char-table-extra-slot first-table 0)))
+          (should (equal '(default) (char-table-range first-table ?z)))
+          (should (equal '(parent)
+                         (char-table-range (char-table-parent first-table) ?z)))
+          ;; An accessor result is independent of both source and stored graph.
+          (aset first-bits 1 nil)
+          (setcar (char-table-range first-table ?b) 'accessor-corrupt)
+          (let* ((second (get-text-property
+                          0 'payload (selection-batch-edit-replacement edit)))
+                 (second-table (aref second 1)))
+            (should (aref (aref second 0) 1))
+            (should (equal '(range) (char-table-range second-table ?b)))
+            (should-not (eq first-table second-table)))))
+    (put 'selection-batch-test-table 'char-table-extra-slots nil)))
+
+(ert-deftest selection-batch-plan-graph-copy-preserves-dag-and-eq-hash-keys ()
+  (let* ((shared (list 'shared))
+         (table (make-hash-table :test #'eq :weakness 'value
+                                 :size 17 :rehash-size 2.0
+                                 :rehash-threshold 0.7))
+         (payload (vector shared table shared)))
+    (puthash shared (vector shared) table)
+    (let* ((recipe (selection-batch-recipe-create
+                    :operator 'insert :arguments payload))
+           (first (selection-batch-recipe-arguments recipe))
+           (first-key (aref first 0))
+           (first-table (aref first 1))
+           (first-value (gethash first-key first-table)))
+      (should (eq first-key (aref first 2)))
+      (should first-value)
+      (should (eq first-key (aref first-value 0)))
+      (should-not (eq shared first-key))
+      (should (eq 'eq (hash-table-test first-table)))
+      (should (eq 'value (hash-table-weakness first-table)))
+      (setcar shared 'source-corrupt)
+      (setcar first-key 'accessor-corrupt)
+      (let* ((second (selection-batch-recipe-arguments recipe))
+             (second-key (aref second 0))
+             (second-table (aref second 1)))
+        (should (equal '(shared) second-key))
+        (should (eq second-key (aref second 2)))
+        (should (eq second-key (aref (gethash second-key second-table) 0)))
+        (should-not (eq first-key second-key))))))
+
+(ert-deftest selection-batch-replacement-properties-reject-live-editor-state ()
+  (with-temp-buffer
+    (let ((marker (copy-marker (point-min)))
+          (overlay (make-overlay (point-min) (point-min)))
+          (process (make-pipe-process :name "selection-batch-test-live" :noquery t)))
+      (unwind-protect
+          (dolist (live (list (current-buffer) marker overlay process
+                              (selected-window) (selected-frame) (lambda () nil)))
+            (let ((replacement (copy-sequence "X")))
+              (put-text-property 0 1 'payload live replacement)
+              (should-error
+               (selection-batch-edit-create
+                :selection-id 'a :logical-index 0 :beginning 1 :end 1
+                :replacement replacement
+                :result (selection-batch-plan-test--selection 'a 1 1))
+               :type 'user-error)))
+        (when (process-live-p process) (delete-process process))
+        (delete-overlay overlay)
+        (set-marker marker nil)))))
+
+(ert-deftest selection-batch-recipe-validator-walks-all-live-object-paths ()
+  (put 'selection-batch-recipe-test-table 'char-table-extra-slots 1)
+  (with-temp-buffer
+    (let* ((marker (copy-marker (point-min)))
+           (overlay (make-overlay (point-min) (point-min)))
+           (process (make-pipe-process :name "selection-batch-recipe-live"
+                                       :noquery t))
+           (lives (list (current-buffer) marker overlay process
+                        (selected-window) (selected-frame) (lambda () nil))))
+      (unwind-protect
+          (progn
+            (dolist (live lives)
+              (dolist (payload (list live (list live) (vector live)))
+                (should-error
+                 (selection-batch-recipe-create :operator 'insert
+                                                :arguments payload)
+                 :type 'user-error)))
+            (dolist (live lives)
+              (let ((table (make-hash-table :test #'eq)))
+                (puthash live 'value table)
+                (should-error
+                 (selection-batch-recipe-create :operator 'insert :arguments table)
+                 :type 'user-error)
+                (clrhash table)
+                (puthash 'key live table)
+                (should-error
+                 (selection-batch-recipe-create :operator 'insert :arguments table)
+                 :type 'user-error)))
+            (dolist (location '(default parent range extra))
+              (let ((table (make-char-table 'selection-batch-recipe-test-table nil)))
+                (pcase location
+                  ('default (set-char-table-range table nil marker))
+                  ('parent
+                   (let ((parent (make-char-table
+                                  'selection-batch-recipe-test-table marker)))
+                     (set-char-table-parent table parent)))
+                  ('range (set-char-table-range table '(?a . ?z) marker))
+                  ('extra (set-char-table-extra-slot table 0 marker)))
+                (should-error
+                 (selection-batch-recipe-create :operator 'insert :arguments table)
+                 :type 'user-error)))
+            (dolist (live (list (selected-window) (selected-frame)))
+              (should-error
+               (selection-batch-recipe-create :operator live :arguments nil)
+               :type 'user-error)))
+        (when (process-live-p process) (delete-process process))
+        (delete-overlay overlay)
+        (set-marker marker nil)
+        (put 'selection-batch-recipe-test-table 'char-table-extra-slots nil)))))
+
+(ert-deftest selection-batch-recipe-validator-rejects-cycles-cleanly ()
+  (let ((cons-cycle (list 'cycle))
+        (vector-cycle (vector nil))
+        (hash-cycle (make-hash-table :test #'eq)))
+    (setcdr cons-cycle cons-cycle)
+    (aset vector-cycle 0 vector-cycle)
+    (puthash 'cycle hash-cycle hash-cycle)
+    (dolist (cycle (list cons-cycle vector-cycle hash-cycle))
+      (should-error
+       (selection-batch-recipe-create :operator 'insert :arguments cycle)
+       :type 'user-error))))
+
 (provide 'selection-batch-plan-test)
 ;;; selection-batch-plan-test.el ends here

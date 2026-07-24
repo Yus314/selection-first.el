@@ -3497,6 +3497,40 @@
       (should-not selection-first--typing-episode)
       (should (eq selection-first--state 'normal)))))
 
+(ert-deftest selection-first-typed-publication-restores-cursor-and-deep-episode ()
+  (selection-first-test--with-buffer "abc"
+    (selection-first-test--select 1 2)
+    (selection-first-insert)
+    (insert "X")
+    (let* ((episode selection-first--typing-episode)
+           (before-changed (selection-first--typing-episode-changed episode))
+           (before-point (point))
+           (before-mark (mark t))
+           (before-mark-active mark-active)
+           (watcher
+            (lambda (_symbol _new operation _where)
+              (when (eq operation 'set)
+                (setf (selection-first--typing-episode-changed episode)
+                      (not before-changed))
+                (setq selection-first--batch-insert-active t)
+                (goto-char (point-max))
+                (insert "HOSTILE")))))
+      (add-variable-watcher 'selection-first--last-repeat-recipe watcher)
+      (unwind-protect
+          (should-error (selection-first-exit-insert) :type 'user-error)
+        (remove-variable-watcher 'selection-first--last-repeat-recipe watcher))
+      (should (equal "Xabc" (buffer-string)))
+      (should (= before-point (point)))
+      (should (equal before-mark (mark t)))
+      (should (eq before-mark-active mark-active))
+      (should-not selection-first--batch-insert-active)
+      (should-not selection-first--typing-episode)
+      (should (eq selection-first--state 'normal))
+      ;; Compensation leaves the frontend usable for a subsequent transaction.
+      (selection-first-test--select 1 2)
+      (selection-first-delete)
+      (should (equal "abc" (buffer-string))))))
+
 (ert-deftest selection-first-abandoned-edited-typing-preserves-old-recipe ()
   (dolist (exit '(c-g disable))
     (selection-first-test--with-buffer "abc"
@@ -3725,6 +3759,116 @@
                              :extend nil :count 1)
                            selection-first--last-find-recipe))))))))
 
+(ert-deftest selection-first-find-watcher-rejects-every-transaction-domain ()
+  (let ((mutators
+         (list
+          (cons 'history (lambda () (setq selection-first--selection-history '(hostile))))
+          (cons 'redo (lambda () (setq selection-first--selection-redo '(hostile))))
+          (cons 'central (lambda () (setq selection-first--last-repeat-recipe '(hostile))))
+          (cons 'object (lambda () (setq selection-first--last-object-recipe '(hostile))))
+          (cons 'state (lambda () (setq selection-first--state 'insert)))
+          (cons 'fingerprint (lambda () (setq selection-first--batch-insert-fingerprint '(hostile))))
+          (cons 'vertical (lambda () (setq selection-first--vertical-run '(hostile))))
+          (cons 'normal (lambda () (setq selection-first--normal-active
+                                        (not selection-first--normal-active))))
+          (cons 'register (lambda () (setq selection-batch-register '(hostile))))
+          (cons 'backend-recipe (lambda () (setq selection-batch-last-recipe '(hostile))))
+          (cons 'generation (lambda () (cl-incf (selection-batch--session-generation
+                                                 selection-batch--session))))
+          (cons 'lifecycle (lambda () (setf (selection-batch--session-state
+                                             selection-batch--session) 'suspended)))
+          (cons 'backend-history
+                (lambda () (setf (selection-batch--session-history
+                                  selection-batch--session) '(hostile))))
+          (cons 'backend-redo
+                (lambda () (setf (selection-batch--session-redo
+                                  selection-batch--session) '(hostile))))
+          (cons 'primary
+                (lambda () (setf (selection-batch--session-primary-id
+                                  selection-batch--session) 'hostile)))
+          (cons 'selection-id
+                (lambda ()
+                  (setf (selection-batch--live-selection-id
+                         (aref (selection-batch--session-selections
+                                selection-batch--session) 0)) 'hostile)))
+          (cons 'selections
+                (lambda ()
+                  (setf (selection-batch--session-selections
+                         selection-batch--session) [])))
+          (cons 'point (lambda () (goto-char (point-max))))
+          (cons 'mark (lambda () (set-mark (point-max)) (setq mark-active t)))
+          (cons 'restriction (lambda () (narrow-to-region 2 (point-max))))
+          (cons 'modified (lambda () (set-buffer-modified-p
+                                      (not (buffer-modified-p)))))
+          (cons 'batch-active (lambda () (setq selection-first--batch-insert-active t)))
+          (cons 'session (lambda () (setq selection-batch--session nil)))
+          (cons 'text (lambda () (goto-char (point-max)) (insert "HOSTILE"))))))
+    (dolist (case mutators)
+      (let ((mutate (cdr case)))
+       (ert-info ((format "domain %S" (car case)))
+        (selection-first-test--with-buffer "aXa aXa"
+        (selection-first-install-ranges '((a 1 1) (b 5 5)) 'a)
+        (setq selection-first--last-find-recipe
+              '(:character ?a :direction backward :inclusive t
+                :extend nil :count 1)
+              selection-first--selection-history '(old-history)
+              selection-first--selection-redo '(old-redo)
+              selection-first--last-repeat-recipe '(central old)
+              selection-first--last-object-recipe '(object old)
+              selection-first--batch-insert-fingerprint '(fingerprint old)
+              selection-first--vertical-run '(vertical old))
+        (let ((before (selection-first-test--triples))
+              (generation (selection-batch-snapshot-generation
+                           (selection-first-current-snapshot)))
+              (watcher (lambda (_symbol _new operation _where)
+                         (when (eq operation 'set) (funcall mutate)))))
+          (add-variable-watcher 'selection-first--last-find-recipe watcher)
+          (unwind-protect
+              (should-error (selection-first-till-forward ?X) :type 'user-error)
+            (remove-variable-watcher 'selection-first--last-find-recipe watcher))
+          (should (equal "aXa aXa" (buffer-string)))
+          (should (selection-first--own-session-p))
+          (should (equal before (selection-first-test--triples)))
+          (should (= generation (selection-batch-snapshot-generation
+                                 (selection-first-current-snapshot))))
+          (should (equal '(old-history) selection-first--selection-history))
+          (should (equal '(old-redo) selection-first--selection-redo))
+          (should (equal '(central old) selection-first--last-repeat-recipe))
+          (should (equal '(object old) selection-first--last-object-recipe))
+          (should (equal '(fingerprint old)
+                         selection-first--batch-insert-fingerprint))
+          (should (equal '(vertical old) selection-first--vertical-run)))))))))
+
+(ert-deftest selection-first-find-till-and-repeat-succeed-in-both-cardinalities ()
+  (dolist (command '(selection-first-find-forward selection-first-till-forward
+                     selection-first-find-backward selection-first-till-backward))
+    (dolist (plural '(nil t))
+      (selection-first-test--with-buffer "aXa aXa"
+        (if plural
+            (selection-first-install-ranges
+             (if (memq command '(selection-first-find-backward
+                                  selection-first-till-backward))
+                 '((a 4 4) (b 8 8))
+               '((a 1 1) (b 5 5))) 'a)
+          (goto-char (if (memq command '(selection-first-find-backward
+                                         selection-first-till-backward))
+                         4 1)))
+        (funcall command ?X)
+        (let ((published (selection-batch--plan-copy-value
+                          selection-first--last-find-recipe)))
+          (if plural
+              (selection-first-install-ranges
+               (if (memq command '(selection-first-find-backward
+                                    selection-first-till-backward))
+                   '((a 4 4) (b 8 8))
+                 '((a 1 1) (b 5 5))) 'a)
+            (selection-first-collapse)
+            (goto-char (if (memq command '(selection-first-find-backward
+                                           selection-first-till-backward))
+                           4 1)))
+          (selection-first-repeat-find)
+          (should (equal published selection-first--last-find-recipe)))))))
+
 (ert-deftest selection-first-find-publication-does-not-alias-watcher-input ()
   (selection-first-test--with-buffer "aXa"
     (goto-char 1)
@@ -3736,6 +3880,168 @@
         (remove-variable-watcher 'selection-first--last-find-recipe watcher))
       (should (equal published selection-first--last-find-recipe))
       (should-not (eq published selection-first--last-find-recipe)))))
+
+(ert-deftest selection-first-find-publication-restores-native-hook-membership ()
+  (dolist (hook '(post-command-hook window-configuration-change-hook
+                  window-buffer-change-functions))
+    (let ((saved-default (copy-sequence (default-value hook))))
+      (unwind-protect
+          (progn
+            (remove-hook hook #'selection-batch--reconcile-window-cursors)
+            (add-hook hook #'ignore)
+            (setq selection-batch--window-cursor-hooks-installed-p nil)
+            (selection-batch--install-window-cursor-hooks)
+            (let ((expected (copy-sequence (default-value hook))))
+              (dolist (hostility '(remove duplicate reorder local))
+                (selection-first-test--with-buffer "aXa"
+                  (goto-char 1)
+                  (let* ((expected-local-p (local-variable-p hook))
+                         (mutate
+                          (lambda ()
+                            (pcase hostility
+                              ('remove
+                               (remove-hook
+                                hook #'selection-batch--reconcile-window-cursors))
+                              ('duplicate
+                               (set-default
+                                hook
+                                (cons #'selection-batch--reconcile-window-cursors
+                                      (default-value hook))))
+                              ('reorder
+                               (set-default
+                                hook
+                                (append
+                                 (delq #'selection-batch--reconcile-window-cursors
+                                       (copy-sequence (default-value hook)))
+                                 (list #'selection-batch--reconcile-window-cursors))))
+                              ('local
+                               (add-hook
+                                hook #'selection-batch--reconcile-window-cursors
+                                nil t)))))
+                         (watcher
+                          (lambda (_symbol _new operation _where)
+                            (when (eq operation 'set) (funcall mutate)))))
+                    (add-variable-watcher
+                     'selection-first--last-find-recipe watcher)
+                    (unwind-protect
+                        (should-error (selection-first-find-forward ?X)
+                                      :type 'user-error)
+                      (remove-variable-watcher
+                       'selection-first--last-find-recipe watcher))
+                    (should (equal expected (default-value hook)))
+                    (should (eq expected-local-p
+                                (local-variable-p hook))))))))
+        (set-default hook saved-default)))))
+
+(ert-deftest selection-first-find-publication-deep-restores-overlay-properties ()
+  (selection-first-test--with-buffer "aXa aXa"
+    (selection-first-install-ranges '((a 1 1) (b 5 5)) 'a)
+    (let* ((overlay (make-overlay 2 3 (current-buffer)))
+           (priority (cons nil 27))
+           (shared (list :deep (vector (list 'old))))
+           (nested (list shared shared))
+           (session selection-batch--session)
+           (watcher
+            (lambda (_symbol _new operation _where)
+              (when (eq operation 'set)
+                (setcdr priority 99)
+                (setcar (aref (cadr shared) 0) 'hostile)))))
+      (overlay-put overlay 'selection-batch-owned t)
+      (overlay-put overlay 'selection-batch-role 'secondary)
+      (overlay-put overlay 'priority priority)
+      (overlay-put overlay 'selection-first-nested nested)
+      (setf (selection-batch--session-overlays session) (list overlay))
+      (add-variable-watcher 'selection-first--last-find-recipe watcher)
+      (unwind-protect
+          (should-error
+           (selection-first--publish-watched-recipe
+            'selection-first--last-find-recipe '(:character ?X) "hostile overlay")
+           :type 'user-error)
+        (remove-variable-watcher 'selection-first--last-find-recipe watcher))
+      (should (eq overlay (car (selection-batch--session-overlays session))))
+      (should (equal '(nil . 27) (overlay-get overlay 'priority)))
+      (let ((restored (overlay-get overlay 'selection-first-nested)))
+        (should (equal '((:deep [(old)]) (:deep [(old)])) restored))
+        (should (eq (car restored) (cadr restored)))))))
+
+(ert-deftest selection-first-find-publication-restores-live-marker-slot-identities ()
+  (dolist (slot '(anchor cursor))
+    (selection-first-test--with-buffer "aXa aXa"
+      (selection-first-install-ranges '((primary 1 1) (secondary 5 7)) 'primary)
+      (let* ((session selection-batch--session)
+             (live (aref (selection-batch--session-selections session) 1))
+             (old-anchor (selection-batch--live-selection-anchor-marker live))
+             (old-cursor (selection-batch--live-selection-cursor-marker live))
+             (old (if (eq slot 'anchor) old-anchor old-cursor))
+             (position (marker-position old))
+             (hostile (set-marker (make-marker) 2 (current-buffer)))
+             (watcher
+              (lambda (_symbol _new operation _where)
+                (when (eq operation 'set)
+                  (set-marker old 3)
+                  (set-marker-insertion-type old (not (marker-insertion-type old)))
+                  (if (eq slot 'anchor)
+                      (setf (selection-batch--live-selection-anchor-marker live) hostile)
+                    (setf (selection-batch--live-selection-cursor-marker live) hostile))
+                  (setf (selection-batch--live-selection-id live) 'hostile
+                        (selection-batch--session-primary-id session) 'hostile)))))
+        (set-marker-insertion-type old t)
+        (add-variable-watcher 'selection-first--last-find-recipe watcher)
+        (unwind-protect
+            (should-error (selection-first-till-forward ?X) :type 'user-error)
+          (remove-variable-watcher 'selection-first--last-find-recipe watcher))
+        (should (eq old-anchor
+                    (selection-batch--live-selection-anchor-marker live)))
+        (should (eq old-cursor
+                    (selection-batch--live-selection-cursor-marker live)))
+        (should (= position (marker-position old)))
+        (should (marker-insertion-type old))
+        (should (eq 'secondary (selection-batch--live-selection-id live)))
+        (should (eq 'primary (selection-batch--session-primary-id session)))
+        (should-not (memq hostile
+                          (list (selection-batch--live-selection-anchor-marker live)
+                                (selection-batch--live-selection-cursor-marker live))))))))
+
+(ert-deftest selection-first-find-publication-detects-identity-only-marker-swap ()
+  (dolist (slot '(anchor cursor))
+    (selection-first-test--with-buffer "aXa aXa"
+      (selection-first-install-ranges '((primary 1 1) (secondary 5 7)) 'primary)
+      (let* ((live (aref (selection-batch--session-selections
+                          selection-batch--session)
+                         1))
+             (old (if (eq slot 'anchor)
+                      (selection-batch--live-selection-anchor-marker live)
+                    (selection-batch--live-selection-cursor-marker live)))
+             (hostile (make-marker))
+             (calls 0)
+             (watcher
+              (lambda (_symbol _new operation _where)
+                (when (eq operation 'set)
+                  (cl-incf calls)
+                  (set-marker hostile (marker-position old) (marker-buffer old))
+                  (set-marker-insertion-type hostile (marker-insertion-type old))
+                  (if (eq slot 'anchor)
+                      (setf (selection-batch--live-selection-anchor-marker live)
+                            hostile)
+                    (setf (selection-batch--live-selection-cursor-marker live)
+                          hostile))))))
+        (add-variable-watcher 'selection-first--last-find-recipe watcher)
+        (unwind-protect
+            (should-error
+             (selection-first--publish-watched-recipe
+              'selection-first--last-find-recipe '(:character ?X)
+              "identity-only marker")
+             :type 'user-error)
+          (remove-variable-watcher 'selection-first--last-find-recipe watcher))
+        (should (= 1 calls))
+        (should (eq old
+                    (if (eq slot 'anchor)
+                        (selection-batch--live-selection-anchor-marker live)
+                      (selection-batch--live-selection-cursor-marker live))))
+        (should-not (eq hostile
+                        (selection-batch--live-selection-anchor-marker live)))
+        (should-not (eq hostile
+                        (selection-batch--live-selection-cursor-marker live)))))))
 
 (provide 'selection-first-test)
 ;;; selection-first-test.el ends here

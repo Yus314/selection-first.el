@@ -184,13 +184,450 @@ The prepared change-group handle remains inactive across command iterations."
      :selection-shape '(:input any :result carets)
      :result-policy 'caret :adapter-id 'selection-first-typing)))
 
+;; Publication helpers precede these variables' full `defvar-local' forms.
+(defvar selection-first--selection-history)
+(defvar selection-first--selection-redo)
+(defvar selection-first--last-find-recipe)
+(defvar selection-first--last-object-recipe)
+(defvar selection-first--batch-insert-fingerprint)
+(defvar selection-first--vertical-run)
+(defvar selection-first--normal-active)
+(defvar selection-first--batch-insert-active)
+(defvar selection-batch--installed-window-cursors)
+(defvar selection-batch--window-cursor-hooks-installed-p)
+
+(defconst selection-first--publication-native-hooks
+  '(post-command-hook window-configuration-change-hook
+    window-buffer-change-functions)
+  "Hooks whose reconciliation membership is owned by a native session.")
+
+(defun selection-first--publication-hook-state ()
+  "Capture exact global and buffer-local native lifecycle hook values."
+  (mapcar
+   (lambda (hook)
+     (list hook (copy-sequence (default-value hook))
+           (mapcar
+            (lambda (buffer)
+              (with-current-buffer buffer
+                (list buffer (local-variable-p hook)
+                      (and (local-variable-p hook)
+                           (copy-sequence (symbol-value hook))))))
+            (buffer-list))))
+   selection-first--publication-native-hooks))
+
+(defun selection-first--restore-publication-hook-state (state)
+  "Restore exact global and buffer-local native lifecycle hook STATE."
+  (dolist (entry state)
+    (pcase-let ((`(,hook ,default ,locals) entry))
+      (set-default hook (copy-sequence default))
+      (dolist (local locals)
+        (pcase-let ((`(,buffer ,local-p ,value) local))
+          (when (buffer-live-p buffer)
+            (with-current-buffer buffer
+              (if local-p
+                  (set (make-local-variable hook) (copy-sequence value))
+                (kill-local-variable hook)))))))))
+
+(defun selection-first--publication-copy-overlay-value (value &optional memo)
+  "Deep-copy mutable overlay VALUE, preserving graph sharing.
+Live Emacs objects which are legitimate overlay values are retained as atoms."
+  (let ((memo (or memo (make-hash-table :test #'eq))))
+    (cl-labels
+        ((copy-value
+          (item)
+          (if (not (or (consp item) (vectorp item)
+                       (hash-table-p item) (stringp item)))
+              item
+            (let ((cached (gethash item memo 'selection-first--missing)))
+              (if (not (eq cached 'selection-first--missing))
+                  cached
+                (cond
+                 ((consp item)
+                  (let ((copy (cons nil nil)))
+                    (puthash item copy memo)
+                    (setcar copy (copy-value (car item)))
+                    (setcdr copy (copy-value (cdr item)))
+                    copy))
+                 ((vectorp item)
+                  (let ((copy (make-vector (length item) nil)))
+                    (puthash item copy memo)
+                    (dotimes (index (length item))
+                      (aset copy index (copy-value (aref item index))))
+                    copy))
+                 ((hash-table-p item)
+                  (let ((copy (copy-hash-table item)))
+                    (clrhash copy)
+                    (puthash item copy memo)
+                    (maphash (lambda (key entry)
+                               (puthash (copy-value key) (copy-value entry) copy))
+                             item)
+                    copy))
+                 (t
+                  (let ((copy (copy-sequence item)))
+                    (puthash item copy memo)
+                    copy))))))))
+      (copy-value value))))
+
+(defun selection-first--publication-native-state ()
+  "Capture package-owned native cursor registration records."
+  (mapcar
+   (lambda (entry)
+     (list entry
+           (selection-batch--native-entry-window entry)
+           (selection-batch--native-entry-buffer entry)
+           (selection-batch--native-entry-session entry)
+           (selection-batch--plan-copy-value
+            (selection-batch--native-entry-old-cursors entry))
+           (selection-batch--plan-copy-value
+            (selection-batch--native-entry-installed-cursors entry))
+           (selection-batch--native-entry-old-type entry)
+           (selection-batch--native-entry-installed-type entry)))
+   selection-batch--installed-window-cursors))
+
+(defun selection-first--restore-publication-native-state (state)
+  "Restore package-owned native cursor registration STATE."
+  (dolist (saved state)
+    (pcase-let ((`(,entry ,window ,buffer ,session ,old ,installed
+                          ,old-type ,installed-type) saved))
+      (setf (selection-batch--native-entry-window entry) window
+            (selection-batch--native-entry-buffer entry) buffer
+            (selection-batch--native-entry-session entry) session
+            (selection-batch--native-entry-old-cursors entry)
+            (selection-batch--plan-copy-value old)
+            (selection-batch--native-entry-installed-cursors entry)
+            (selection-batch--plan-copy-value installed)
+            (selection-batch--native-entry-old-type entry) old-type
+            (selection-batch--native-entry-installed-type entry) installed-type)))
+  (setq selection-batch--installed-window-cursors (mapcar #'car state)))
+
+(defun selection-first--publication-copy-typing-episode (episode)
+  "Deep-copy EPISODE without recursing through its potentially long intent list."
+  (when episode
+    (let ((copy (copy-sequence episode)))
+      (setf (selection-first--typing-episode-undo-limits copy)
+            (mapcar #'selection-batch--plan-copy-value
+                    (selection-first--typing-episode-undo-limits episode))
+            (selection-first--typing-episode-intents copy)
+            (mapcar #'selection-batch--plan-copy-value
+                    (selection-first--typing-episode-intents episode))
+            (selection-first--typing-episode-before-change copy)
+            (selection-batch--plan-copy-value
+             (selection-first--typing-episode-before-change episode)))
+      copy)))
+
+(defun selection-first--publication-marker-state (marker)
+  "Capture MARKER's identity and semantic state for publication rollback."
+  (and marker
+       (list marker (marker-buffer marker) (marker-position marker)
+             (marker-insertion-type marker))))
+
+(defun selection-first--publication-restore-marker (state)
+  "Restore a marker from publication STATE."
+  (when state
+    (pcase-let ((`(,marker ,buffer ,position ,insertion-type) state))
+      (set-marker marker position buffer)
+      (set-marker-insertion-type marker insertion-type))))
+
+(defun selection-first--publication-overlay-state (overlay &optional memo)
+  "Capture owned OVERLAY's identity, extent, and package properties."
+  (list overlay (overlay-buffer overlay) (overlay-start overlay) (overlay-end overlay)
+        (selection-first--publication-copy-overlay-value
+         (overlay-properties overlay) memo)))
+
+(defun selection-first--publication-overlay-states (overlays)
+  "Capture OVERLAYS with one graph-copy memo to preserve cross-value DAGs."
+  (let ((memo (make-hash-table :test #'eq)))
+    (mapcar (lambda (overlay)
+              (selection-first--publication-overlay-state overlay memo))
+            overlays)))
+
+(defun selection-first--publication-session-state ()
+  "Capture every mutable domain of the owned backend session.
+The result is a semantic checkpoint, not a shallow record copy: live marker
+positions and mutable session records are represented independently."
+  (when-let* ((session selection-batch--session))
+    (list
+     :object session
+     :buffer (selection-batch--session-buffer session)
+     :selections
+     (mapcar
+      (lambda (selection)
+        (list selection
+              (selection-batch--plan-copy-value
+               (selection-batch--live-selection-id selection))
+              (selection-first--publication-marker-state
+               (selection-batch--live-selection-anchor-marker selection))
+              (selection-first--publication-marker-state
+               (selection-batch--live-selection-cursor-marker selection))))
+      (append (selection-batch--session-selections session) nil))
+     :primary (selection-batch--plan-copy-value
+               (selection-batch--session-primary-id session))
+     :history (selection-batch--plan-copy-value
+               (selection-batch--session-history session))
+     :redo (selection-batch--plan-copy-value (selection-batch--session-redo session))
+     :generation (selection-batch--session-generation session)
+     :state (selection-batch--session-state session)
+     :overlays (selection-first--publication-overlay-states
+                (selection-batch--session-overlays session))
+     :transient (selection-batch--session-transient-exit-function session)
+     :suspending (selection-batch--session-suspending-p session)
+     :exiting (selection-batch--session-exit-in-progress-p session))))
+
+(defun selection-first--publication-session-semantic-state ()
+  "Return a comparison-only description of the current backend session."
+  (when-let* ((session selection-batch--session))
+    (list
+     session (selection-batch--session-buffer session)
+     (mapcar
+      (lambda (selection)
+        (list selection (selection-batch--live-selection-id selection)
+              (selection-first--publication-marker-state
+               (selection-batch--live-selection-anchor-marker selection))
+              (selection-first--publication-marker-state
+               (selection-batch--live-selection-cursor-marker selection))))
+      (append (selection-batch--session-selections session) nil))
+     (selection-batch--session-primary-id session)
+     (selection-batch--session-history session) (selection-batch--session-redo session)
+     (selection-batch--session-generation session) (selection-batch--session-state session)
+     (selection-first--publication-overlay-states
+      (selection-batch--session-overlays session))
+     (selection-batch--session-transient-exit-function session)
+     (selection-batch--session-suspending-p session)
+     (selection-batch--session-exit-in-progress-p session))))
+
+(defun selection-first--publication-expected-session-semantic-state (state)
+  "Convert captured session STATE to its comparison representation."
+  (when state
+    (list (plist-get state :object) (plist-get state :buffer)
+          (plist-get state :selections) (plist-get state :primary)
+          (plist-get state :history) (plist-get state :redo)
+          (plist-get state :generation) (plist-get state :state)
+          (plist-get state :overlays) (plist-get state :transient)
+          (plist-get state :suspending) (plist-get state :exiting))))
+
+(defun selection-first--publication-session-identities-equal-p (state)
+  "Return non-nil when live session and marker identities still match STATE."
+  (if (null state)
+      (null selection-batch--session)
+    (and (eq (plist-get state :object) selection-batch--session)
+         (let ((saved (plist-get state :selections))
+               (current (and selection-batch--session
+                             (append (selection-batch--session-selections
+                                      selection-batch--session)
+                                     nil))))
+           (and (= (length saved) (length current))
+                (cl-every
+                 (lambda (entry selection)
+                   (and (eq (car entry) selection)
+                        (eq (car (nth 2 entry))
+                            (selection-batch--live-selection-anchor-marker
+                             selection))
+                        (eq (car (nth 3 entry))
+                            (selection-batch--live-selection-cursor-marker
+                             selection))))
+                 saved current))))))
+
+(defun selection-first--restore-publication-session (state)
+  "Restore the exact semantic backend session checkpoint STATE."
+  (if (null state)
+      (setq selection-batch--session nil)
+    (let ((session (plist-get state :object)))
+      (setq selection-batch--session session)
+      (dolist (entry (plist-get state :selections))
+        (pcase-let ((`(,selection ,id ,anchor ,cursor) entry))
+          (setf (selection-batch--live-selection-id selection)
+                (selection-batch--plan-copy-value id)
+                (selection-batch--live-selection-anchor-marker selection)
+                (car anchor)
+                (selection-batch--live-selection-cursor-marker selection)
+                (car cursor))
+          (selection-first--publication-restore-marker anchor)
+          (selection-first--publication-restore-marker cursor)))
+      (setf (selection-batch--session-buffer session) (plist-get state :buffer)
+            (selection-batch--session-selections session)
+            (vconcat (mapcar #'car (plist-get state :selections)))
+            (selection-batch--session-primary-id session)
+            (selection-batch--plan-copy-value (plist-get state :primary))
+            (selection-batch--session-history session)
+            (selection-batch--plan-copy-value (plist-get state :history))
+            (selection-batch--session-redo session)
+            (selection-batch--plan-copy-value (plist-get state :redo))
+            (selection-batch--session-generation session) (plist-get state :generation)
+            (selection-batch--session-state session) (plist-get state :state)
+            (selection-batch--session-transient-exit-function session)
+            (plist-get state :transient)
+            (selection-batch--session-suspending-p session) (plist-get state :suspending)
+            (selection-batch--session-exit-in-progress-p session) (plist-get state :exiting))
+      (let ((saved (plist-get state :overlays)))
+        (dolist (overlay (selection-batch--session-overlays session))
+          (unless (assq overlay saved) (delete-overlay overlay)))
+        (let ((restore-memo (make-hash-table :test #'eq)))
+          (dolist (entry saved)
+            (pcase-let ((`(,overlay ,buffer ,start ,end ,properties) entry))
+              (move-overlay overlay start end buffer)
+              (let ((current (overlay-properties overlay)))
+                (while current (overlay-put overlay (pop current) nil) (pop current)))
+              (let ((tail (selection-first--publication-copy-overlay-value
+                           properties restore-memo)))
+                (while tail
+                  (overlay-put overlay (pop tail) (pop tail)))))))
+        (setf (selection-batch--session-overlays session) (mapcar #'car saved))))))
+
+(defun selection-first--publication-state (&optional ignored-symbol)
+  "Capture all owned publication domains except IGNORED-SYMBOL.
+This contract covers the complete selection-first/selection-batch session and
+frontend state plus semantic state of the current owned buffer.  It does not
+attempt to compensate unrelated buffers or window selection changes."
+  (list
+   :snapshot (selection-first-current-snapshot)
+   :owned (selection-first--own-session-p)
+   :session (selection-first--publication-session-state)
+   :native (selection-first--publication-native-state)
+   :native-hooks selection-batch--window-cursor-hooks-installed-p
+   :native-hook-state (selection-first--publication-hook-state)
+   :history (selection-batch--plan-copy-value selection-first--selection-history)
+   :redo (selection-batch--plan-copy-value selection-first--selection-redo)
+   :find (unless (eq ignored-symbol 'selection-first--last-find-recipe)
+           (selection-batch--plan-copy-value selection-first--last-find-recipe))
+   :central (unless (eq ignored-symbol 'selection-first--last-repeat-recipe)
+              (selection-batch--plan-copy-value selection-first--last-repeat-recipe))
+   :object (unless (eq ignored-symbol 'selection-first--last-object-recipe)
+             (selection-batch--plan-copy-value selection-first--last-object-recipe))
+   :backend-register (selection-batch--plan-copy-value selection-batch-register)
+   :backend-recipe (selection-batch--plan-copy-value selection-batch-last-recipe)
+   :state selection-first--state
+   :fingerprint (selection-batch--plan-copy-value
+                 selection-first--batch-insert-fingerprint)
+   :vertical (selection-batch--plan-copy-value selection-first--vertical-run)
+   :normal-active selection-first--normal-active
+   :batch-active selection-first--batch-insert-active
+   :typing-object selection-first--typing-episode
+   :typing (selection-first--publication-copy-typing-episode
+            selection-first--typing-episode)
+   :point (point)
+   :mark (selection-first--publication-marker-state (mark-marker))
+   :mark-active mark-active
+   :restriction (cons (point-min) (point-max))
+   :tick (buffer-chars-modified-tick)
+   :modified (buffer-modified-p)))
+
+(defun selection-first--publication-state-equal-p (expected ignored-symbol)
+  "Return non-nil if publication domains still match EXPECTED."
+  (and (= (plist-get expected :tick) (buffer-chars-modified-tick))
+       (eq (plist-get expected :modified) (buffer-modified-p))
+       (= (plist-get expected :point) (point))
+       (equal (plist-get expected :mark)
+              (selection-first--publication-marker-state (mark-marker)))
+       (eq (plist-get expected :mark-active) mark-active)
+       (equal (plist-get expected :restriction) (cons (point-min) (point-max)))
+       (eq (plist-get expected :owned) (selection-first--own-session-p))
+       (selection-first--publication-session-identities-equal-p
+        (plist-get expected :session))
+       (equal (selection-first--publication-expected-session-semantic-state
+               (plist-get expected :session))
+              (selection-first--publication-session-semantic-state))
+       (equal (plist-get expected :native)
+              (selection-first--publication-native-state))
+       (eq (plist-get expected :native-hooks)
+           selection-batch--window-cursor-hooks-installed-p)
+       (equal (plist-get expected :native-hook-state)
+              (selection-first--publication-hook-state))
+       (= (selection-batch-snapshot-generation (plist-get expected :snapshot))
+          (selection-batch-snapshot-generation
+           (selection-first-current-snapshot)))
+       (selection-first--snapshot-semantic-equal-p
+        (plist-get expected :snapshot) (selection-first-current-snapshot))
+       (equal (plist-get expected :history) selection-first--selection-history)
+       (equal (plist-get expected :redo) selection-first--selection-redo)
+       (or (eq ignored-symbol 'selection-first--last-find-recipe)
+           (equal (plist-get expected :find) selection-first--last-find-recipe))
+       (or (eq ignored-symbol 'selection-first--last-repeat-recipe)
+           (equal (plist-get expected :central)
+                  selection-first--last-repeat-recipe))
+       (or (eq ignored-symbol 'selection-first--last-object-recipe)
+           (equal (plist-get expected :object)
+                  selection-first--last-object-recipe))
+       (equal (plist-get expected :backend-register) selection-batch-register)
+       (equal (plist-get expected :backend-recipe) selection-batch-last-recipe)
+       (eq (plist-get expected :state) selection-first--state)
+       (equal (plist-get expected :fingerprint)
+              selection-first--batch-insert-fingerprint)
+       (equal (plist-get expected :vertical) selection-first--vertical-run)
+       (eq (plist-get expected :normal-active) selection-first--normal-active)
+       (eq (plist-get expected :batch-active) selection-first--batch-insert-active)
+       (eq (plist-get expected :typing-object) selection-first--typing-episode)
+       (equal (plist-get expected :typing) selection-first--typing-episode)))
+
+(defun selection-first--restore-publication-state (expected ignored-symbol)
+  "Restore EXPECTED owned domains after a hostile watcher."
+  (selection-first--restore-publication-session (plist-get expected :session))
+  (selection-first--restore-publication-native-state (plist-get expected :native))
+  (setq selection-batch--window-cursor-hooks-installed-p
+        (plist-get expected :native-hooks))
+  (selection-first--restore-publication-hook-state
+   (plist-get expected :native-hook-state))
+  (dolist (entry
+           `((selection-first--selection-history . ,(plist-get expected :history))
+             (selection-first--selection-redo . ,(plist-get expected :redo))
+             (selection-batch-register . ,(plist-get expected :backend-register))
+             (selection-batch-last-recipe . ,(plist-get expected :backend-recipe))))
+    (selection-batch--restore-watched-global (car entry) (cdr entry)))
+  (unless (eq ignored-symbol 'selection-first--last-find-recipe)
+    (selection-batch--restore-watched-global
+     'selection-first--last-find-recipe (plist-get expected :find)))
+  (unless (eq ignored-symbol 'selection-first--last-repeat-recipe)
+    (selection-batch--restore-watched-global
+     'selection-first--last-repeat-recipe (plist-get expected :central)))
+  (unless (eq ignored-symbol 'selection-first--last-object-recipe)
+    (selection-batch--restore-watched-global
+     'selection-first--last-object-recipe (plist-get expected :object)))
+  (setq selection-first--state (plist-get expected :state)
+        selection-first--batch-insert-fingerprint (plist-get expected :fingerprint)
+        selection-first--vertical-run (plist-get expected :vertical)
+        selection-first--normal-active (plist-get expected :normal-active)
+        selection-first--batch-insert-active (plist-get expected :batch-active))
+  (let ((episode (plist-get expected :typing-object))
+        (saved (plist-get expected :typing)))
+    (when (and episode saved)
+      (dotimes (index (length episode))
+        (aset episode index (aref saved index))))
+    (setq selection-first--typing-episode episode))
+  (widen)
+  (pcase-let ((`(,minimum . ,maximum) (plist-get expected :restriction)))
+    (narrow-to-region minimum maximum))
+  (selection-first--publication-restore-marker (plist-get expected :mark))
+  (setq mark-active (plist-get expected :mark-active))
+  (goto-char (plist-get expected :point))
+  (set-buffer-modified-p (plist-get expected :modified)))
+
+(defun selection-first--publish-watched-recipe (symbol recipe message)
+  "Publish copied RECIPE to SYMBOL or reject and compensate hostile watchers."
+  (let* ((expected-recipe (selection-batch--plan-copy-value recipe))
+         (expected-state (selection-first--publication-state symbol))
+         (handle (prepare-change-group))
+         condition)
+    (activate-change-group handle)
+    (condition-case err
+        (progn
+          (set symbol (selection-batch--plan-copy-value expected-recipe))
+          (unless (and (equal (symbol-value symbol) expected-recipe)
+                       (selection-first--publication-state-equal-p
+                        expected-state symbol))
+            (user-error "%s" message))
+          ;; A watcher may retain its NEW argument; install a detached graph.
+          (selection-batch--restore-watched-global symbol expected-recipe)
+          (accept-change-group handle))
+      ((error quit)
+       (setq condition err)
+       (cancel-change-group handle)
+       (selection-first--restore-publication-state expected-state symbol)))
+    (when condition (signal (car condition) (cdr condition)))))
+
 (defun selection-first--commit-central-recipe (recipe)
   "Publish a defensive copy of RECIPE and reject hostile watcher mutation."
-  (let* ((expected (selection-batch--plan-copy-value recipe))
-         (publication (selection-batch--plan-copy-value expected)))
-    (setq selection-first--last-repeat-recipe publication)
-    (unless (equal selection-first--last-repeat-recipe expected)
-      (error "A variable watcher mutated selection-first repeat state"))))
+  (selection-first--publish-watched-recipe
+   'selection-first--last-repeat-recipe recipe
+   "A variable watcher mutated selection-first repeat transaction"))
 
 (defun selection-first--restore-central-recipe (recipe)
   "Restore copied RECIPE without allowing watchers to corrupt compensation."
@@ -987,18 +1424,14 @@ Optionally DEMOTE-SINGLE.  Clear selection history on a HISTORY-BARRIER."
 
 (defun selection-first--commit-find-recipe (recipe)
   "Publish a defensive copy of RECIPE and reject hostile watcher mutation."
-  (let* ((expected (selection-batch--plan-copy-value recipe))
-         (publication (selection-batch--plan-copy-value expected)))
-    (setq selection-first--last-find-recipe publication)
-    (unless (equal selection-first--last-find-recipe expected)
-      (error "A variable watcher mutated selection-first find state"))
-    ;; Detach committed state from references retained by a non-mutating watcher.
-    (selection-batch--restore-watched-global
-     'selection-first--last-find-recipe expected)))
+  (selection-first--publish-watched-recipe
+   'selection-first--last-find-recipe recipe
+   "A variable watcher mutated selection-first find transaction"))
 
 (defun selection-first--restore-find-transaction
-    (snapshot owned history redo find central object state fingerprint)
+    (snapshot owned session history redo find central object state fingerprint)
   "Compensate every frontend domain touched by failed find publication."
+  (when owned (setq selection-batch--session session))
   (if owned
       (selection-batch-install-snapshot snapshot t)
     (when (selection-first--own-session-p) (selection-batch-collapse))
@@ -1031,6 +1464,7 @@ Optionally DEMOTE-SINGLE.  Clear selection history on a HISTORY-BARRIER."
                   (selection-batch-current-snapshot)))
         (user-error "Selection set changed while prompting")))
     (let ((owned (selection-first--own-session-p))
+          (old-session selection-batch--session)
           (history (selection-batch--plan-copy-value
                     selection-first--selection-history))
           (redo (selection-batch--plan-copy-value selection-first--selection-redo))
@@ -1050,7 +1484,7 @@ Optionally DEMOTE-SINGLE.  Clear selection history on a HISTORY-BARRIER."
               result)
           ((error quit)
            (selection-first--restore-find-transaction
-            before owned history redo old-find central object state fingerprint)
+            before owned old-session history redo old-find central object state fingerprint)
            (signal (car err) (cdr err))))))))
 
 (defmacro selection-first--define-find-command
@@ -1849,10 +2283,9 @@ invoke or replay `self-insert-command'."
 Reject mutation by variable watchers so callers can compensate atomically."
   (unless (selection-first--valid-object-recipe-p recipe)
     (user-error "Invalid text-object repeat recipe"))
-  (let ((expected (copy-sequence recipe)))
-    (setq selection-first--last-object-recipe (copy-sequence expected))
-    (unless (equal selection-first--last-object-recipe expected)
-      (error "A variable watcher mutated selection-first object repeat state"))))
+  (selection-first--publish-watched-recipe
+   'selection-first--last-object-recipe recipe
+   "A variable watcher mutated selection-first object transaction"))
 
 (defun selection-first--restore-object-recipe (recipe)
   "Restore copied object RECIPE without watcher re-corruption."

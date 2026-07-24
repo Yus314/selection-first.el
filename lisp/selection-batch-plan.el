@@ -56,105 +56,206 @@
   (register-update selection-batch-no-update :read-only t)
   (recipe selection-batch-no-update :read-only t))
 
+(defvar selection-batch--plan-copy-memo nil
+  "Graph-copy memo table used while copying one immutable value.")
+
+(defvar selection-batch--plan-copy-active nil
+  "Mutable nodes on the current graph-copy path, for cycle rejection.")
+
+(defvar selection-batch--plan-copy-property-context nil
+  "Non-nil while copying a text-property value.")
+
+(defun selection-batch--plan-live-editor-value-p (value)
+  "Return non-nil when VALUE is mutable editor state that cannot be cloned."
+  (or (bufferp value) (markerp value) (overlayp value) (processp value)
+      (windowp value) (framep value)
+      (and (functionp value) (not (symbolp value)))))
+
 (defun selection-batch--plan-copy-string (string)
   "Deep-copy STRING, including mutable text-property values."
-  (let ((copy (copy-sequence string))
-        (position 0))
-    (while (< position (length copy))
-      (let ((next (or (next-property-change position copy) (length copy)))
-            (properties (text-properties-at position copy)))
-        (while properties
-          (put-text-property position next (pop properties)
-                             (selection-batch--plan-copy-value (pop properties))
-                             copy))
-        (setq position next)))
-    copy))
-
-(defvar selection-batch--plan-copy-ancestors nil
-  "Mutable containers currently being copied, for cycle rejection.")
+  (if (not selection-batch--plan-copy-memo)
+      ;; Several typed-value constructors use this focused helper directly.
+      (selection-batch--plan-copy-value string)
+    (let ((copy (copy-sequence string))
+          (position 0))
+      ;; Register before property recursion so sharing with this string is visible.
+      (puthash string copy selection-batch--plan-copy-memo)
+      (while (< position (length copy))
+        (let ((next (or (next-property-change position copy) (length copy)))
+              (properties (text-properties-at position copy)))
+          (while properties
+            (let ((name (pop properties))
+                  (selection-batch--plan-copy-property-context t))
+              (put-text-property position next name
+                                 (selection-batch--plan-copy-value (pop properties))
+                                 copy)))
+          (setq position next)))
+      copy)))
 
 (defun selection-batch--plan-copy-value (value)
-  "Recursively copy mutable containers in VALUE.
-Buffer and marker objects retain identity.  Strings retain text properties.
-Cyclic mutable values are rejected rather than retained or recursed forever."
-  (let* ((compound (or (stringp value) (consp value) (recordp value)
-                       (vectorp value) (hash-table-p value)))
-         (selection-batch--plan-copy-ancestors
-          (or selection-batch--plan-copy-ancestors
-              (make-hash-table :test #'eq))))
-    (when (and compound (gethash value selection-batch--plan-copy-ancestors))
+  "Graph-copy mutable containers in VALUE, preserving DAG sharing.
+Strings (including properties), conses, vectors, records, hash tables,
+bool-vectors, and char-tables are copied.  Cycles are rejected explicitly.
+Live editor objects retain identity in structural package state, but are
+rejected when encountered in text properties because they cannot be made
+immutable."
+  (let* ((selection-batch--plan-copy-memo
+          (or selection-batch--plan-copy-memo (make-hash-table :test #'eq)))
+         (selection-batch--plan-copy-active
+          (or selection-batch--plan-copy-active (make-hash-table :test #'eq)))
+         (compound (or (stringp value) (consp value) (recordp value)
+                       (vectorp value) (hash-table-p value) (bool-vector-p value)
+                       (char-table-p value)))
+         (memoized (and compound (gethash value selection-batch--plan-copy-memo
+                                           selection-batch-no-update))))
+    (when (and selection-batch--plan-copy-property-context
+               (selection-batch--plan-live-editor-value-p value))
+      (user-error "Live editor state cannot be stored in immutable text properties"))
+    (cond
+     ((not compound) value)
+     ((gethash value selection-batch--plan-copy-active)
       (user-error "Cyclic mutable values cannot be stored in an immutable plan"))
-    (when compound (puthash value t selection-batch--plan-copy-ancestors))
-    (unwind-protect
-        (cond
-   ((stringp value) (selection-batch--plan-copy-string value))
-   ((consp value)
-    (cons (selection-batch--plan-copy-value (car value))
-          (selection-batch--plan-copy-value (cdr value))))
-   ;; `cl-defstruct' values are records, not ordinary vectors on current Emacs.
-   ;; Rebuilding one with `vconcat' loses its type tag and public accessors.
-   ((recordp value)
-    (let ((copy (copy-sequence value)))
-      (dotimes (index (length value))
-        (aset copy index
-              (selection-batch--plan-copy-value (aref value index))))
-      copy))
-   ((vectorp value)
-    (vconcat (mapcar #'selection-batch--plan-copy-value (append value nil))))
-   ((hash-table-p value)
-    (let ((copy (copy-hash-table value)))
-      (clrhash copy)
-      (maphash (lambda (key item)
+     ((not (eq memoized selection-batch-no-update)) memoized)
+     (t
+      (puthash value t selection-batch--plan-copy-active)
+      (unwind-protect
+          (cond
+           ((stringp value) (selection-batch--plan-copy-string value))
+           ((consp value)
+            (let ((copy (cons nil nil)))
+              (puthash value copy selection-batch--plan-copy-memo)
+              (setcar copy (selection-batch--plan-copy-value (car value)))
+              (setcdr copy (selection-batch--plan-copy-value (cdr value)))
+              copy))
+           ((bool-vector-p value)
+            (let ((copy (make-bool-vector (length value) nil)))
+              (puthash value copy selection-batch--plan-copy-memo)
+              (dotimes (index (length value))
+                (aset copy index (aref value index)))
+              copy))
+           ((char-table-p value)
+            (let* ((subtype (char-table-subtype value))
+                   (copy (make-char-table subtype
+                                          (selection-batch--plan-copy-value
+                                           (char-table-range value nil)))))
+              (puthash value copy selection-batch--plan-copy-memo)
+              (when-let* ((parent (char-table-parent value)))
+                (set-char-table-parent
+                 copy (selection-batch--plan-copy-value parent)))
+              (dotimes (index (or (get subtype 'char-table-extra-slots) 0))
+                (set-char-table-extra-slot
+                 copy index
+                 (selection-batch--plan-copy-value
+                  (char-table-extra-slot value index))))
+              (map-char-table
+               (lambda (key item)
+                 (set-char-table-range
+                  copy key (selection-batch--plan-copy-value item)))
+               value)
+              copy))
+           ;; Preserve record tags and hash-table test/weakness/rehash settings.
+           ((recordp value)
+            (let ((copy (copy-sequence value)))
+              (puthash value copy selection-batch--plan-copy-memo)
+              (dotimes (index (length value))
+                (aset copy index
+                      (selection-batch--plan-copy-value (aref value index))))
+              copy))
+           ((vectorp value)
+            (let ((copy (make-vector (length value) nil)))
+              (puthash value copy selection-batch--plan-copy-memo)
+              (dotimes (index (length value))
+                (aset copy index
+                      (selection-batch--plan-copy-value (aref value index))))
+              copy))
+           ((hash-table-p value)
+            (let ((copy (copy-hash-table value)))
+              (clrhash copy)
+              (puthash value copy selection-batch--plan-copy-memo)
+              (maphash
+               (lambda (key item)
                  (puthash (selection-batch--plan-copy-value key)
                           (selection-batch--plan-copy-value item) copy))
                value)
-      copy))
-   (t value))
-      (when compound
-        (remhash value selection-batch--plan-copy-ancestors)))))
+              copy)))
+        (remhash value selection-batch--plan-copy-active))))))
 
 (defun selection-batch--recipe-unsafe-value-p (value)
-  "Return non-nil when VALUE recursively retains live selection position state."
-  (cond
-   ((or (bufferp value)
-        (markerp value)
-        (overlayp value)
-        (and (functionp value) (not (symbolp value)))
-        (selection-batch-snapshot-selection-p value)
-        (selection-batch-snapshot-p value)
-        (selection-batch--live-selection-p value))
-    t)
-   ((stringp value)
-    (let ((position 0) unsafe)
-      (while (and (< position (length value)) (not unsafe))
-        (let ((properties (text-properties-at position value)))
-          (while properties
-            (pop properties)
-            (when (selection-batch--recipe-unsafe-value-p (pop properties))
-              (setq unsafe t))))
-        (setq position (or (next-property-change position value)
-                           (length value))))
-      unsafe))
-   ((consp value)
-    (or (selection-batch--recipe-unsafe-value-p (car value))
-        (selection-batch--recipe-unsafe-value-p (cdr value))))
-   ((recordp value)
-    (let (unsafe)
-      (dotimes (index (length value))
-        (when (selection-batch--recipe-unsafe-value-p (aref value index))
-          (setq unsafe t)))
-      unsafe))
-   ((vectorp value)
-    (cl-some #'selection-batch--recipe-unsafe-value-p (append value nil)))
-   ((hash-table-p value)
-    (let (unsafe)
-      (maphash
-       (lambda (key item)
-         (when (or (selection-batch--recipe-unsafe-value-p key)
-                   (selection-batch--recipe-unsafe-value-p item))
-           (setq unsafe t)))
-       value)
-      unsafe))))
+  "Return non-nil when VALUE is unsafe for a semantic recipe.
+Walk the complete mutable object graph once.  Live editor objects and
+non-symbol functions are unsafe at every depth.  Cycles are unsafe (and hence
+reported by the caller as `user-error'), while repeated nodes in a legal DAG
+are accepted.  Char-table defaults, parents, ranges, and extra slots are part
+of the graph, as are text properties and hash-table keys."
+  (let ((finished (make-hash-table :test #'eq))
+        (active (make-hash-table :test #'eq)))
+    (cl-labels
+        ((walk-sequence (sequence)
+           (let ((index 0) unsafe)
+             (while (and (< index (length sequence)) (not unsafe))
+               (setq unsafe (walk (aref sequence index))
+                     index (1+ index)))
+             unsafe))
+         (walk (node)
+           (cond
+            ((or (selection-batch--plan-live-editor-value-p node)
+                 (selection-batch-snapshot-selection-p node)
+                 (selection-batch-snapshot-p node)
+                 (selection-batch--live-selection-p node))
+             t)
+            ((not (or (stringp node) (consp node) (recordp node)
+                      (vectorp node) (hash-table-p node)
+                      (bool-vector-p node) (char-table-p node)))
+             nil)
+            ((gethash node active) t)
+            ((gethash node finished) nil)
+            (t
+             (puthash node t active)
+             (let
+                 ((unsafe
+                   (cond
+                    ((stringp node)
+                     (let ((position 0) found)
+                       (while (and (< position (length node)) (not found))
+                         (let ((properties (text-properties-at position node)))
+                           (while (and properties (not found))
+                             (pop properties)
+                             (setq found (walk (pop properties)))))
+                         (setq position (or (next-property-change position node)
+                                            (length node))))
+                       found))
+                    ((consp node) (or (walk (car node)) (walk (cdr node))))
+                    ((char-table-p node)
+                     (or (walk (char-table-range node nil))
+                         (walk (char-table-parent node))
+                         (let ((index 0)
+                               (count (or (get (char-table-subtype node)
+                                               'char-table-extra-slots)
+                                          0))
+                               found)
+                           (while (and (< index count) (not found))
+                             (setq found (walk (char-table-extra-slot node index))
+                                   index (1+ index)))
+                           found)
+                         (let (found)
+                           (map-char-table
+                            (lambda (_key item)
+                              (unless found (setq found (walk item))))
+                            node)
+                           found)))
+                    ((hash-table-p node)
+                     (let (found)
+                       (maphash (lambda (key item)
+                                  (unless found
+                                    (setq found (or (walk key) (walk item)))))
+                                node)
+                       found))
+                    ((or (recordp node) (vectorp node) (bool-vector-p node))
+                     (walk-sequence node)))))
+               (remhash node active)
+               (unless unsafe (puthash node t finished))
+               unsafe)))))
+      (walk value))))
 
 (defun selection-batch--recipe-check-value (value)
   "Return VALUE, or reject recursively retained markers/selections."
@@ -180,6 +281,9 @@ Cyclic mutable values are rejected rather than retained or recursed forever."
     (&key operator arguments (count 1) cardinality-policy selection-shape
           result-policy adapter-id)
   "Create an immutable semantic recipe with no live positions or markers."
+  ;; Reject unsafe top-level objects before ordinary schema diagnostics so live
+  ;; windows/frames/functions receive the same clean semantic error as nested ones.
+  (selection-batch--recipe-check-value operator)
   (unless (symbolp operator)
     (signal 'wrong-type-argument (list 'symbolp operator)))
   (unless (and (integerp count) (> count 0))
@@ -244,7 +348,7 @@ Cyclic mutable values are rejected rather than retained or recursed forever."
    :selection-id (selection-batch--plan-copy-value selection-id)
    :logical-index logical-index :beginning beginning :end end
    :replacement (and (stringp replacement)
-                     (selection-batch--plan-copy-string replacement))
+                     (selection-batch--plan-copy-value replacement))
    :result (and result (selection-batch--copy-result-selection result))
    :tie-break (if (null tie-break) logical-index tie-break)))
 
@@ -266,7 +370,7 @@ Cyclic mutable values are rejected rather than retained or recursed forever."
 
 (defun selection-batch-edit-replacement (edit)
   "Return a deep copy of EDIT's replacement string."
-  (selection-batch--plan-copy-string
+  (selection-batch--plan-copy-value
    (selection-batch--edit-replacement edit)))
 
 (defun selection-batch-edit-result (edit)
@@ -288,7 +392,7 @@ Cyclic mutable values are rejected rather than retained or recursed forever."
    :beginning (selection-batch--edit-beginning edit)
    :end (selection-batch--edit-end edit)
    :replacement (and (stringp (selection-batch--edit-replacement edit))
-                     (selection-batch--plan-copy-string
+                     (selection-batch--plan-copy-value
                       (selection-batch--edit-replacement edit)))
    :result (and (selection-batch--edit-result edit)
                 (selection-batch--copy-result-selection
