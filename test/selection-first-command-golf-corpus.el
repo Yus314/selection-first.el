@@ -30,18 +30,41 @@
      non-yanking-delete yank-and-delete singleton-change plural-change fixed-insert-before
      interactive-insert-before interactive-insert-after line-begin-insert line-end-insert open-line
      vector-copy broadcast-paste pairwise-paste replace-character replace-fixed-string uppercase
-     lowercase swap-case join-lines indent unindent trim-whitespace text-undo text-redo selection-undo
+     lowercase capitalize swap-case join-lines indent unindent trim-whitespace text-undo text-redo selection-undo
      selection-redo repeat-delete repeat-fixed-replacement repeat-insert repeat-append repeat-change)
     (D
      inner-word whole-word inner-WORD whole-WORD inner-quotes whole-quotes parentheses brackets braces
      angle-brackets number-object argument-object paragraph-object indentation-block nested-object object-repeat)))
 
 (defun selection-first-command-golf--provisional-case (id tier)
-  `(:id ,(symbol-name id) :tier ,tier :status provisional
-    :contract ,(format "Required %s editing task; fixture, variants, oracle, and shortest sequence remain to be specified and reviewed" id)
-    :reason "Not yet a task-specific executable specification; release-blocking inventory item"
-    :selection-first (:status provisional :reason "Candidate sequence and oracle are not specified")
-    :kakoune (:status provisional :reason "Pinned comparator sequence and oracle are not reviewed")))
+  (let ((reason
+         (pcase id
+           ('capitalize "Pinned Kakoune exposes lower, upper, and swap case but no direct reviewed capitalize command; no comparator sequence is approved")
+           ('merge-overlapping "Kakoune normalizes non-identical overlapping selections during fixture installation, while its duplicate command creates exact duplicates forbidden by selection-first invariants; no equivalent executable initial state is proved")
+           (_ "Not yet a task-specific executable specification; release-blocking inventory item"))))
+    `(:id ,(symbol-name id) :tier ,tier :status provisional
+      :contract ,(format "Required %s editing task; fixture, variants, oracle, and shortest sequence remain to be specified and reviewed" id)
+      :reason ,reason
+      :selection-first (:status provisional :reason "Candidate sequence and oracle are not specified")
+      :kakoune (:status provisional :reason ,reason))))
+
+(defun selection-first-command-golf--task6-case
+    (id tier contract fixture initial expected sf-events sf-basis
+        kak-events kak-initial kak-expected-desc kak-basis &optional observables)
+  `(:id ,id :tier ,tier :status specified :contract ,contract :fixture ,fixture
+    :initial ,(if (plist-member initial :registers) initial
+                (plist-put (copy-tree initial) :registers '(:typed-vector nil)))
+    :expected ,expected
+    :observables ,(or observables
+                      '((buffer strict) (selections strict) (selected-texts strict)
+                        (direction strict) (primary strict)
+                        (mode ignored :reason "Kakoune frontend mode is not reliably extracted")
+                        (registers strict) (undo strict)))
+    :selection-first (:events ,sf-events :provenance executable
+                      :minimality ,(selection-first-command-golf--lower-bound sf-basis))
+    :kakoune (:events ,kak-events :provenance executable
+              :initial-selection ,kak-initial :expected-selection-desc ,kak-expected-desc
+              :minimality ,(selection-first-command-golf--lower-bound kak-basis))))
 
 (defun selection-first-command-golf--strict-case
     (id fixture initial expected sf-events kak-events kak-initial kak-expected-desc
@@ -89,6 +112,58 @@
               :direction (backward) :primary-index 0 :mode normal
               :registers (:typed-vector nil) :undo-restores-initial t)
             '(";") '("<a-;>") "1.1,1.2" "1.2,1.1")
+           (selection-first-command-golf--task6-case
+            "regexp-accessible-buffer" 'B
+            "Replace an arbitrary current selection with every `foo` regexp match in accessible text"
+            "foo xx foo\n" '(:ranges ((source 1 4)) :primary source :mode normal)
+            '(:buffer "foo xx foo\n" :selections ((1 4) (8 11))
+              :selected-texts ("foo" "foo") :direction (forward forward)
+              :primary-index 0 :mode normal :registers (:typed-vector nil)
+              :undo-restores-initial t)
+            '("g" "f" "o" "o" "RET")
+            "One gather command, three regexp payload events, and confirmation are necessary and attained"
+            '("<percent>" "s" "f" "o" "o" "<ret>") "1.1,1.3"
+            "1.8,1.10 1.1,1.3"
+            "An arbitrary initial selection requires whole-buffer selection plus regexp select, three payload events, and confirmation"
+            '((buffer strict) (selections strict) (selected-texts strict)
+              (direction strict)
+              (primary ignored :reason "Pinned Kakoune makes the last match main while the provider makes the first match primary")
+              (mode ignored :reason "Kakoune frontend mode is not reliably extracted")
+              (registers strict) (undo strict)))
+           (selection-first-command-golf--task6-case
+            "split-multiline-lines" 'B
+            "Split one multiline selection into non-newline logical-line content selections"
+            "aa\nbb\ncc\n" '(:ranges ((source 1 9)) :primary source :mode normal)
+            '(:buffer "aa\nbb\ncc\n" :selections ((1 3) (4 6) (7 9))
+              :selected-texts ("aa" "bb" "cc") :direction (forward forward forward)
+              :primary-index 0 :mode normal :registers (:typed-vector nil)
+              :undo-restores-initial t)
+            '("l") "One cardinality-changing selection command is necessary and attained"
+            '("<a-s>" "_") "1.1,3.2" "3.1,3.2 1.1,1.2 2.1,2.2"
+            "The direct line split retains newline characters; one additional whitespace trim is necessary for line-content semantics"
+            '((buffer strict) (selections strict) (selected-texts strict)
+              (direction strict)
+              (primary ignored :reason "Pinned Kakoune makes the final generated line main while the transform retains the first piece as primary")
+              (mode ignored :reason "Kakoune frontend mode is not reliably extracted")
+              (registers strict) (undo strict)))
+           (selection-first-command-golf--task6-case
+            "uppercase" 'C "Uppercase two complete mixed-case selections atomically"
+            "MiXeD CaSe\n" '(:ranges ((first 1 6) (second 7 11)) :primary first :mode normal)
+            '(:buffer "MIXED CASE\n" :selections ((1 6) (7 11)) :selected-texts ("MIXED" "CASE")
+              :direction (forward forward) :primary-index 0 :mode normal
+              :registers (:typed-vector nil) :undo-restores-initial t)
+            '("U") "At least one case operator event is required; U attains one"
+            '("~") "1.1,1.5 1.7,1.10" "1.1,1.5 1.7,1.10"
+            "At least one case operator event is required; ~ attains one")
+           (selection-first-command-golf--task6-case
+            "lowercase" 'C "Lowercase two complete mixed-case selections atomically"
+            "MiXeD CaSe\n" '(:ranges ((first 1 6) (second 7 11)) :primary first :mode normal)
+            '(:buffer "mixed case\n" :selections ((1 6) (7 11)) :selected-texts ("mixed" "case")
+              :direction (forward forward) :primary-index 0 :mode normal
+              :registers (:typed-vector nil) :undo-restores-initial t)
+            '("M-l") "At least one case operator event is required; M-l attains one"
+            '("`") "1.1,1.5 1.7,1.10" "1.1,1.5 1.7,1.10"
+            "At least one case operator event is required; backtick attains one")
            (selection-first-command-golf--strict-case
             "non-yanking-delete" "abc\n" '(:ranges ((source 2 3)) :primary source :mode normal)
             '(:buffer "ac\n" :selections ((2 2)) :selected-texts ("")

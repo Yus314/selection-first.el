@@ -2784,5 +2784,36 @@
       (should (equal (nth 2 entry) (buffer-string)))
       (should-not selection-first--selection-history))))
 
+(ert-deftest selection-first-case-read-only-failure-rolls-back-text-and-frontend-state ()
+  (dolist (command '(selection-first-uppercase selection-first-lowercase
+                     selection-first-capitalize))
+    (selection-first-test--with-buffer "ab CD"
+      (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
+      (selection-first-reverse)
+      (add-text-properties 4 6 '(read-only t))
+      (let ((before (selection-first-test--selection-state))
+            (text (buffer-string)))
+        ;; The transactional preflight deliberately converts the low-level
+        ;; text property failure into a stable user-facing error.
+        (should-error (funcall command) :type 'user-error)
+        (should (equal text (buffer-string)))
+        (should (equal before (selection-first-test--selection-state)))))))
+
+(ert-deftest selection-first-canonical-grammar-is-unique-and-prefix-consistent ()
+  (let ((entries selection-first--grammar) seen)
+    (dolist (entry entries)
+      (let* ((key (car entry)) (vector (vconcat (kbd key))))
+        (should-not (member vector seen))
+        (push vector seen)
+        (should (eq (lookup-key selection-first-normal-map vector) (cadr entry)))))
+    (dolist (left entries)
+      (dolist (right entries)
+        (unless (eq left right)
+          (let ((a (vconcat (kbd (car left)))) (b (vconcat (kbd (car right)))))
+            (when (and (< (length a) (length b))
+                       (equal a (cl-subseq b 0 (length a))))
+              (ert-fail (format "Grammar command %s prefixes %s"
+                                (car left) (car right))))))))))
+
 (provide 'selection-first-test)
 ;;; selection-first-test.el ends here

@@ -23,13 +23,21 @@
 (defun selection-first-command-golf-modified-count (events)
   (selection-first-command-golf-event-count events)
   (cl-count-if (lambda (token)
-                 (event-modifiers (aref (kbd token) 0)))
+                 (let ((case-fold-search nil))
+                   (or (string-match-p "\\`[CMSAHs]-" token)
+                       (string-match-p "\\`<[acms]-" token)
+                       (string-match-p "\\`[[:upper:]]\\'" token))))
                events))
 
 (defun selection-first-command-golf-prefix-transitions (events)
   (selection-first-command-golf-event-count events)
   (cl-loop for token in events for tail on events
-           count (and (cdr tail) (member token '("SPC" "g" "`" "<a-i>" "<a-a>")))))
+           count (and (cdr tail) (member token '("SPC" "<a-i>" "<a-a>")))))
+
+(defun selection-first-command-golf-kakoune-key-stream (events)
+  "Return EVENTS as one Kakoune key stream, without injecting separators."
+  (selection-first-command-golf-event-count events)
+  (mapconcat #'identity events ""))
 
 (defun selection-first-command-golf--observable-entry (case field)
   (or (assq field (plist-get case :observables)) (list field 'strict)))
@@ -146,6 +154,8 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
          ('insert (memq command '(self-insert-command newline newline-and-indent
                                   backward-delete-char-untabify delete-forward-char
                                   selection-first-exit-insert)))
+         ('prompt (memq command '(self-insert-command exit-minibuffer
+                                  minibuffer-complete-and-exit abort-recursive-edit)))
          (_ nil))))
 
 (defun selection-first-command-golf--capture ()
@@ -190,7 +200,7 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
         (selection-first-install-snapshot (selection-first-command-golf--snapshot case))
         (unwind-protect
             (let ((advice (lambda (original command &rest args)
-                            (let ((state selection-first--state))
+                            (let ((state (if (minibufferp) 'prompt selection-first--state)))
                               (push (list state command) trace)
                               (unless (selection-first-command-golf--admissible-command-p command state)
                                 (error "Inadmissible command trace: %S" (reverse trace)))
@@ -247,12 +257,25 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
 (ert-deftest selection-first-command-golf-counting-diagnostics ()
   (should (= 3 (selection-first-command-golf-event-count '("SPC" "a" "M-x"))))
   (should (= 1 (selection-first-command-golf-modified-count '("SPC" "a" "M-x"))))
+  (should (= 0 (selection-first-command-golf-modified-count '("g" "f" "RET"))))
   (should (= 1 (selection-first-command-golf-prefix-transitions '("SPC" "a"))))
   ;; A packed token used to under-count as one and diagnostics accepted it too.
   (dolist (fn '(selection-first-command-golf-event-count
                 selection-first-command-golf-modified-count
                 selection-first-command-golf-prefix-transitions))
     (should-error (funcall fn '("n d")))))
+(ert-deftest selection-first-command-golf-kakoune-key-stream-has-no-separator-events ()
+  ;; Spaces between manifest tokens are real Kakoune input events.  Prompted
+  ;; sequences therefore have to be concatenated, not joined with spaces.
+  (should (equal "<percent>sfoo<ret>"
+                 (selection-first-command-golf-kakoune-key-stream
+                  '("<percent>" "s" "f" "o" "o" "<ret>")))))
+(ert-deftest selection-first-command-golf-prompt-admissibility-is-closed ()
+  (dolist (command '(self-insert-command exit-minibuffer
+                     minibuffer-complete-and-exit abort-recursive-edit))
+    (should (selection-first-command-golf--admissible-command-p command 'prompt)))
+  (dolist (command '(execute-extended-command eval-expression forward-char))
+    (should-not (selection-first-command-golf--admissible-command-p command 'prompt))))
 (ert-deftest selection-first-command-golf-schema-rejects-duplicates ()
   (should-error (selection-first-command-golf-validate-corpus
                  (list (car selection-first-command-golf-corpus)
@@ -301,7 +324,7 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
                         (with-temp-buffer (insert-file-contents path) (buffer-string))
                         :object-type 'alist :array-type 'list))
                  (records (alist-get 'cases json)))
-            (should (= 4 (length records)))
+            (should (= 8 (length records)))
             (should (equal (mapcar (lambda (case) (plist-get case :id))
                                    (cl-remove-if-not
                                     (lambda (case) (eq (plist-get case :status) 'specified))
@@ -321,10 +344,35 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
             (insert (json-serialize
                      `((type . "kakoune-case") (id . ,(plist-get case :id))
                        (revision . ,selection-first-command-golf-kakoune-revision)
+                       (execution_digest . ,(selection-first-command-golf--kakoune-execution-digest case))
                        (passed . t))) "\n"))
           (setenv "SELECTION_FIRST_KAKOUNE_RESULTS" results)
           (plist-put (plist-get case :expected) :buffer "deliberately wrong\n")
           (should-error (selection-first-command-golf-report)))
+      (setenv "SELECTION_FIRST_KAKOUNE_RESULTS" old)
+      (delete-file results))))
+
+(ert-deftest selection-first-command-golf-rejects-stale-kakoune-execution-digest ()
+  (let* ((original (copy-tree (car selection-first-command-golf-corpus)))
+         (results (make-temp-file "selection-first-golf-stale-results"))
+         (old (getenv "SELECTION_FIRST_KAKOUNE_RESULTS")))
+    (unwind-protect
+        (progn
+          (with-temp-file results
+            (insert (json-serialize
+                     `((type . "kakoune-case") (id . ,(plist-get original :id))
+                       (revision . ,selection-first-command-golf-kakoune-revision)
+                       (execution_digest . ,(selection-first-command-golf--kakoune-execution-digest original))
+                       (passed . t))) "\n"))
+          (setenv "SELECTION_FIRST_KAKOUNE_RESULTS" results)
+          (dolist (changed
+                   (list
+                    (let ((case (copy-tree original)))
+                      (plist-put (plist-get case :kakoune) :events '("h")) case)
+                    (let ((case (copy-tree original)))
+                      (plist-put (plist-get case :expected) :buffer "changed oracle\n") case)))
+            (let ((selection-first-command-golf-corpus (list changed)))
+              (should-error (selection-first-command-golf--verified-kakoune-ids)))))
       (setenv "SELECTION_FIRST_KAKOUNE_RESULTS" old)
       (delete-file results))))
 
@@ -358,6 +406,56 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
       (selection-first-command-golf--assert-selection-result
        case (selection-first-command-golf-run-selection-first case)))))
 
+(defun selection-first-command-golf--kakoune-check-undo-p (case)
+  (and (eq (cadr (selection-first-command-golf--observable-entry case 'undo))
+           'strict)
+       (not (equal (plist-get case :fixture)
+                   (plist-get (plist-get case :expected) :buffer)))))
+
+(defun selection-first-command-golf--canonical-string (value)
+  "Return the deterministic, readable-Lisp encoding of VALUE used for digests."
+  (let ((print-circle nil) (print-escape-newlines t)
+        (print-escape-control-characters t) (print-gensym t)
+        (print-length nil) (print-level nil))
+    (prin1-to-string value)))
+
+(defun selection-first-command-golf--bytes-digest (string)
+  (secure-hash 'sha256 (encode-coding-string string 'utf-8-unix)))
+
+(defun selection-first-command-golf--kakoune-execution-digest (case)
+  "Bind a Kakoune result artifact to CASE's complete executable semantics.
+Fixture and expected buffer payloads are represented only by byte digests in
+the canonical encoding, so diagnostics never disclose private fixture text."
+  (let* ((expected (copy-tree (plist-get case :expected)))
+         (expected-buffer (plist-get expected :buffer))
+         (kak (plist-get case :kakoune))
+         (observables
+          (mapcar (lambda (field)
+                    (selection-first-command-golf--observable-entry case field))
+                  selection-first-command-golf-observable-fields)))
+    (setq expected (plist-put expected :buffer nil))
+    (secure-hash
+     'sha256
+     (selection-first-command-golf--canonical-string
+      (list 'selection-first-kakoune-execution-v1
+            :comparator-revision selection-first-command-golf-kakoune-revision
+            :id (plist-get case :id)
+            :fixture-sha256 (selection-first-command-golf--bytes-digest
+                             (plist-get case :fixture))
+            :initial (plist-get case :initial)
+            :selection-first-events
+            (plist-get (plist-get case :selection-first) :events)
+            :kakoune-events (plist-get kak :events)
+            :expected-buffer-sha256
+            (selection-first-command-golf--bytes-digest expected-buffer)
+            :expected-state expected
+            :observables observables
+            :kakoune-initial-selection (plist-get kak :initial-selection)
+            :kakoune-expected-selection-desc
+            (plist-get kak :expected-selection-desc)
+            :check-empty-register t
+            :check-undo (selection-first-command-golf--kakoune-check-undo-p case))))))
+
 (defun selection-first-command-golf-write-kakoune-manifest (path)
   "Write executable Kakoune records to PATH as data-only JSON.
 No Lisp forms or shell fragments are serialized."
@@ -367,6 +465,7 @@ No Lisp forms or shell fragments are serialized."
       (when (eq (plist-get case :status) 'specified)
         (let ((kak (plist-get case :kakoune)))
           (push `((id . ,(plist-get case :id))
+                  (execution_digest . ,(selection-first-command-golf--kakoune-execution-digest case))
                   (fixture_base64 . ,(base64-encode-string (plist-get case :fixture) t))
                   (initial_selection . ,(plist-get kak :initial-selection))
                   (events . ,(vconcat (plist-get kak :events)))
@@ -374,11 +473,7 @@ No Lisp forms or shell fragments are serialized."
                                        (plist-get (plist-get case :expected) :buffer) t))
                   (expected_selection_desc . ,(plist-get kak :expected-selection-desc))
                   (check_empty_register . t)
-                  (check_undo . ,(and
-                                   (eq (cadr (selection-first-command-golf--observable-entry case 'undo))
-                                       'strict)
-                                   (not (equal (plist-get case :fixture)
-                                               (plist-get (plist-get case :expected) :buffer))))))
+                  (check_undo . ,(selection-first-command-golf--kakoune-check-undo-p case)))
                 records))))
     (with-temp-file path
       (insert (json-serialize
@@ -399,12 +494,21 @@ No Lisp forms or shell fragments are serialized."
                                                        (line-end-position))
                        :object-type 'alist)))
           (when (equal (alist-get 'type record) "kakoune-case")
-            (unless (and (eq (alist-get 'passed record) t)
-                         (equal (alist-get 'revision record)
-                                selection-first-command-golf-kakoune-revision))
-              (error "Unverified Kakoune result record"))
-            (when (member (alist-get 'id record) ids) (error "Duplicate Kakoune result"))
-            (push (alist-get 'id record) ids)))
+            (let* ((id (alist-get 'id record))
+                   (case (cl-find id selection-first-command-golf-corpus
+                                  :key (lambda (item) (plist-get item :id))
+                                  :test #'equal)))
+              (unless (and (eq (alist-get 'passed record) t)
+                           (equal (alist-get 'revision record)
+                                  selection-first-command-golf-kakoune-revision)
+                           case
+                           (eq (plist-get case :status) 'specified)
+                           (equal (alist-get 'execution_digest record)
+                                  (selection-first-command-golf--kakoune-execution-digest case)))
+                (error "Unverified Kakoune result record"))
+              (when (member (alist-get 'id record) ids)
+                (error "Duplicate Kakoune result"))
+              (push (alist-get 'id record) ids))))
         (forward-line 1)))
     ids))
 

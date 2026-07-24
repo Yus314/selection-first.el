@@ -45,17 +45,22 @@ count=$(jq '.cases | length' "$manifest")
 for ((index=0; index<count; index++)); do
   case_json=$(jq -c ".cases[$index]" "$manifest")
   id=$(jq -r '.id' <<<"$case_json")
+  execution_digest=$(jq -r '.execution_digest' <<<"$case_json")
   initial=$(jq -r '.initial_selection' <<<"$case_json")
   expected_desc=$(jq -r '.expected_selection_desc' <<<"$case_json")
-  keys=$(jq -r '.events | join(" ")' <<<"$case_json")
+  keys=$(jq -r '.events | join("")' <<<"$case_json")
   undo=$(jq -r '.check_undo' <<<"$case_json")
   empty_register=$(jq -r '.check_empty_register' <<<"$case_json")
   [[ $id =~ ^[a-z0-9-]+$ ]] || { printf 'unsafe manifest id\n' >&2; exit 2; }
+  [[ $execution_digest =~ ^[0-9a-f]{64}$ ]] || {
+    printf '%s: invalid execution digest\n' "$id" >&2; exit 2;
+  }
   [[ $initial =~ ^[0-9.,[:space:]]+$ && $expected_desc =~ ^[0-9.,[:space:]]+$ ]] || {
     printf '%s: unsafe selection descriptor\n' "$id" >&2; exit 2;
   }
   while IFS= read -r event; do
-    [[ $event =~ ^[[:alnum:]_.,%+/@\<\>\;*=-]+$ ]] || {
+    [[ $event == '~' || $event == '`' ||
+       $event =~ ^[[:alnum:]_.,%+/@\<\>\;*=-]+$ ]] || {
       printf '%s: event manifest contains unsupported syntax: %s\n' "$id" "$event" >&2; exit 2;
     }
   done < <(jq -r '.events[]' <<<"$case_json")
@@ -81,7 +86,8 @@ for ((index=0; index<count; index++)); do
     }
   fi
   jq -nc --arg schema selection-first-command-golf-v1 --arg id "$id" --arg revision "$revision" \
-    '{schema:$schema,type:"kakoune-case",id:$id,revision:$revision,passed:true}' >>"$results"
+    --arg execution_digest "$execution_digest" \
+    '{schema:$schema,type:"kakoune-case",id:$id,revision:$revision,execution_digest:$execution_digest,passed:true}' >>"$results"
 done
 jq -nc --arg schema selection-first-command-golf-v1 --arg revision "$revision" --argjson count "$count" \
   '{schema:$schema,type:"kakoune-summary",revision:$revision,executable_cases:$count}' >>"$results"

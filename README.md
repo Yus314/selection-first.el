@@ -113,12 +113,18 @@ nix flake check path:.
 ```
 
 The command-golf task inventory and pinned Kakoune runner are documented in
-[`docs/command-golf.md`](docs/command-golf.md). At the Phase 0 checkpoint only
-four contracts are specified/executable; 76 named requirements remain
-provisional and have no counts or shortest-known approval. Report mode executes
-and checks the four contracts, while strict mode is the intentionally blocked
-release gate. This is not a parity claim. Neither mode loads personal Kakoune
-configuration.
+[`docs/command-golf.md`](docs/command-golf.md). At the Task 6 checkpoint the
+inventory contains 81 requirements: eight contracts are specified/executable
+(`next-character`, `previous-character`, `reverse-direction`,
+`regexp-accessible-buffer`, `split-multiline-lines`, `non-yanking-delete`,
+`uppercase`, and `lowercase`) and 73 remain provisional. The new normal-state
+keys are `g` (accessible-buffer regexp gather), `l` (logical-line split), `m`
+(overlap-only merge), `U`/`M-l`/`M-c` (upper/lower/capitalize). Implementing a
+key does not itself promote its command-golf requirement: `merge-overlapping`
+and `capitalize` remain provisional for the comparator reasons recorded in the
+corpus. Report mode executes and checks all eight contracts; strict mode is the
+intentionally blocked release gate. This is not a parity claim. Neither mode
+loads personal Kakoune configuration.
 
 The benchmark gates are regression guards, not cross-machine latency promises.
 For an isolated subjective check of native cursors, directed endpoints, and
