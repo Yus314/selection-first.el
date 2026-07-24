@@ -543,9 +543,10 @@ When EXTEND is non-nil retain each anchor; otherwise select the adjacent char."
   (selection-first--apply-transform #'selection-first--word-motion -1))
 
 (defun selection-first--cursor-column (selection)
-  "Return the display column of SELECTION's cursor."
+  "Return the display column of SELECTION's directed cursor character."
   (save-excursion
-    (goto-char (selection-batch-snapshot-selection-cursor selection))
+    (goto-char
+     (selection-batch-selection-directed-cursor-position selection))
     (current-column)))
 
 (defun selection-first--fresh-vertical-goals (snapshot)
@@ -583,19 +584,30 @@ When EXTEND is non-nil retain each anchor; otherwise select the adjacent char."
       (plist-get selection-first--vertical-run :goals)
     (selection-first--fresh-vertical-goals snapshot)))
 
-(defun selection-first--line-target (cursor direction target-column)
-  "Move from CURSOR one logical line in DIRECTION toward TARGET-COLUMN.
-Signal `user-error' at the accessible buffer boundary.  Short lines clamp at
-end of line; no whitespace is inserted."
+(defun selection-first--line-target (cursor direction target-column character-p)
+  "Move from CURSOR logical lines in DIRECTION toward TARGET-COLUMN.
+When CHARACTER-P is non-nil, clamp to a character rather than the boundary past
+a short line's final character.  Signal `user-error' at the accessible buffer
+boundary; no whitespace is inserted."
   (save-excursion
     (goto-char cursor)
     (unless (zerop (forward-line direction))
       (user-error "Selection motion reached buffer boundary"))
-    (move-to-column target-column)
-    (point)))
+    (let ((beginning (line-beginning-position))
+          (end (line-end-position)))
+      (move-to-column target-column)
+      ;; Kakoune's nonempty selection goal is a character column, not the
+      ;; boundary after the last content character.  Empty Emacs carets retain
+      ;; their ordinary boundary-column behavior.
+      (if (not character-p)
+          (point)
+        (cond
+         ((and (= (point) end) (> end beginning)) (1- end))
+         ((and (= beginning end) (< end (point-max))) beginning)
+         (t (point)))))))
 
-(defun selection-first--line-motion (snapshot direction extend goals)
-  "Move every SNAPSHOT cursor one logical line in DIRECTION.
+(defun selection-first--line-motion (snapshot direction extend goals count)
+  "Move every SNAPSHOT cursor COUNT logical lines in DIRECTION.
 GOALS maps selection IDs to display columns.  When EXTEND is non-nil retain
 each anchor; otherwise install an empty caret at each target."
   (with-current-buffer (selection-batch-snapshot-buffer snapshot)
@@ -605,17 +617,27 @@ each anchor; otherwise install an empty caret at each target."
               (let* ((id (selection-batch-snapshot-selection-id selection))
                      (goal-entry (cl-assoc id goals :test #'equal))
                      (cursor
-                      (selection-batch-snapshot-selection-cursor selection)))
+                      (selection-batch-selection-directed-cursor-position
+                       selection)))
                 (unless goal-entry
                   (user-error "Vertical goal column is missing for a selection"))
                 (let ((target (selection-first--line-target
-                               cursor direction (cdr goal-entry))))
+                               cursor (* direction count) (cdr goal-entry)
+                               (not (selection-batch-selection-empty-p
+                                     selection)))))
                   (selection-batch-snapshot-selection-create
                    :id id
                    :anchor (if extend
                                (selection-batch-snapshot-selection-anchor selection)
                              target)
-                   :cursor target))))
+                   :cursor
+                   (if (and extend
+                            (< target (point-max))
+                            (>= target
+                                (selection-batch-snapshot-selection-anchor
+                                 selection)))
+                       (1+ target)
+                     target)))))
             (append (selection-batch-snapshot-selections snapshot) nil))))
       (unless extend
         (let ((seen (make-hash-table :test #'eql)))
@@ -627,37 +649,38 @@ each anchor; otherwise install an empty caret at each target."
               (puthash target t seen)))))
       (selection-first--copy-snapshot-with-selections snapshot moved))))
 
-(defun selection-first--run-line-motion (direction extend)
-  "Run one vertical motion in DIRECTION, retaining anchors when EXTEND."
+(defun selection-first--run-line-motion (direction extend &optional count)
+  "Run COUNT-line vertical motion in DIRECTION, retaining anchors when EXTEND."
+  (setq count (selection-first--normalize-count count))
   (let* ((snapshot (selection-first-current-snapshot))
          (goals (selection-first--vertical-goals-for snapshot))
          (result (selection-first--apply-transform
-                  #'selection-first--line-motion direction extend goals))
+                  #'selection-first--line-motion direction extend goals count))
          (after (selection-first-current-snapshot)))
     (setq selection-first--vertical-run
           (list :goals (copy-tree goals)
                 :fingerprint (selection-first--snapshot-fingerprint after)))
     result))
 
-(defun selection-first-previous-line ()
-  "Move every selection cursor to the previous logical line."
-  (interactive)
-  (selection-first--run-line-motion -1 nil))
+(defun selection-first-previous-line (&optional count)
+  "Move every selection cursor COUNT logical lines up."
+  (interactive "p")
+  (selection-first--run-line-motion -1 nil count))
 
-(defun selection-first-next-line ()
-  "Move every selection cursor to the next logical line."
-  (interactive)
-  (selection-first--run-line-motion 1 nil))
+(defun selection-first-next-line (&optional count)
+  "Move every selection cursor COUNT logical lines down."
+  (interactive "p")
+  (selection-first--run-line-motion 1 nil count))
 
-(defun selection-first-previous-line-extend ()
-  "Extend every selection cursor to the previous logical line."
-  (interactive)
-  (selection-first--run-line-motion -1 t))
+(defun selection-first-previous-line-extend (&optional count)
+  "Extend every selection cursor COUNT logical lines up."
+  (interactive "p")
+  (selection-first--run-line-motion -1 t count))
 
-(defun selection-first-next-line-extend ()
-  "Extend every selection cursor to the next logical line."
-  (interactive)
-  (selection-first--run-line-motion 1 t))
+(defun selection-first-next-line-extend (&optional count)
+  "Extend every selection cursor COUNT logical lines down."
+  (interactive "p")
+  (selection-first--run-line-motion 1 t count))
 
 (defun selection-first-reverse ()
   "Reverse every selection direction."
@@ -1089,8 +1112,12 @@ set still owns the buffer unchanged."
   (let* ((base-beginning (selection-batch-selection-beginning selection))
          (base-end (selection-batch-selection-end selection))
          (target (pcase kind
-                   ('insert (selection-batch-snapshot-selection-cursor selection))
-                   ('append (selection-batch-snapshot-selection-anchor selection))
+                   ('insert
+                    (selection-batch-selection-directed-insertion-point
+                     selection nil))
+                   ('append
+                    (selection-batch-selection-directed-insertion-point
+                     selection t))
                    ('change base-beginning)
                    (_ (user-error "Unsupported typing recipe kind: %S" kind))))
          (left (if (eq kind 'change) base-beginning target))
@@ -1398,16 +1425,17 @@ set still owns the buffer unchanged."
              before selection-first--selection-history limit))
       after)))
 
-(defun selection-first--batch-endpoint-transform (snapshot cursor-p)
-  "Return plural SNAPSHOT as unique empty carets at its directed endpoints.
-Use each selection's cursor endpoint when CURSOR-P, otherwise its anchor."
+(defun selection-first--batch-endpoint-transform (snapshot insert-p)
+  "Return SNAPSHOT as unique carets before or after directed cursor characters.
+When INSERT-P is non-nil use the boundary before each character, otherwise use
+the boundary after it.  Empty selections retain their raw caret positions."
   (let ((seen (make-hash-table :test #'eql)))
     (selection-first--map-selections
      snapshot
      (lambda (selection)
-       (let ((position (if cursor-p
-                           (selection-batch-snapshot-selection-cursor selection)
-                         (selection-batch-snapshot-selection-anchor selection))))
+       (let ((position
+              (selection-batch-selection-directed-insertion-point
+               selection (not insert-p))))
          (when (gethash position seen)
            (user-error "Batch insertion carets share position %d" position))
          (puthash position t seen)
@@ -1415,9 +1443,10 @@ Use each selection's cursor endpoint when CURSOR-P, otherwise its anchor."
           :id (selection-batch-snapshot-selection-id selection)
           :anchor position :cursor position))))))
 
-(defun selection-first--enter-insert (cursor-p)
-  "Enter singleton native or plural insertion at a directed endpoint.
-Use each selection's cursor endpoint when CURSOR-P, otherwise its anchor."
+(defun selection-first--enter-insert (insert-p)
+  "Enter insertion before or after each directed cursor character.
+INSERT-P non-nil means before; nil means after.  Empty selections keep their
+raw caret position."
   (let* ((snapshot (selection-first-current-snapshot))
          (selections (selection-batch-snapshot-selections snapshot)))
     (if (= 1 (length selections))
@@ -1437,13 +1466,12 @@ Use each selection's cursor endpoint when CURSOR-P, otherwise its anchor."
                 ;; are still intact.  A signalling prepare is therefore a
                 ;; semantic no-op, just as it is for plural insertion.
                 (selection-first--begin-typing-episode
-                 (if cursor-p 'insert 'append))
+                 (if insert-p 'insert 'append))
                 (setq episode selection-first--typing-episode)
                 (when owned-session-p (selection-batch-collapse))
                 (goto-char
-                 (if cursor-p
-                     (selection-batch-snapshot-selection-cursor selection)
-                   (selection-batch-snapshot-selection-anchor selection)))
+                 (selection-batch-selection-directed-insertion-point
+                  selection (not insert-p)))
                 (deactivate-mark)
                 (selection-first--clear-selection-history)
                 (selection-first--set-state 'insert))
@@ -1466,10 +1494,10 @@ Use each selection's cursor endpoint when CURSOR-P, otherwise its anchor."
               ;; Preparation owns no semantic/frontend transition, so a
               ;; signalling prepare leaves the exact directed set untouched.
               (selection-first--begin-typing-episode
-               (if cursor-p 'insert 'append))
+               (if insert-p 'insert 'append))
               (setq episode selection-first--typing-episode)
               (selection-first--apply-transform
-               #'selection-first--batch-endpoint-transform cursor-p)
+               #'selection-first--batch-endpoint-transform insert-p)
               (selection-first--clear-selection-history)
               (selection-first--set-state 'batch-insert)
               (setq selection-first--batch-insert-fingerprint

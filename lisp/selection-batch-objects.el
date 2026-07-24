@@ -235,7 +235,7 @@ buffer and never installs selection state."
       (dolist (source (append (selection-batch-snapshot-selections snapshot) nil))
         (let ((bounds (selection-batch--object-bounds
                        kind
-                       (selection-batch-snapshot-selection-cursor source)
+                       (selection-batch-selection-directed-cursor-position source)
                        count inner-p)))
           (push (selection-batch--object-result-selection source bounds extend)
                 output)))

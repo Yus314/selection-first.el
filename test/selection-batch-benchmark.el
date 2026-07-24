@@ -207,7 +207,7 @@ Return the `(elapsed-seconds gc-count gc-seconds)' from `benchmark-call'."
                (insert (make-string selection-batch-benchmark-large-padding ?.))
                (setq snapshot (selection-batch-benchmark--snapshot buffer count)))
              (selection-batch-install-snapshot
-              (selection-first--batch-endpoint-transform snapshot nil))
+              (selection-first--batch-endpoint-transform snapshot t))
              (selection-first--set-state 'batch-insert)
              (setq selection-first--batch-insert-fingerprint
                    (selection-first--batch-fingerprint))

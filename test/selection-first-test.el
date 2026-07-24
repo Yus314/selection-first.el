@@ -4,6 +4,7 @@
 (require 'cl-lib)
 (require 'selection-first)
 (require 'selection-first-task15-test)
+(require 'selection-first-task18-test)
 (require 'org)
 (require 'org-indent)
 
@@ -805,10 +806,10 @@
     (should-not (selection-batch-active-p))))
 
 (ert-deftest selection-first-singleton-insert-targets-directed-endpoints ()
-  (dolist (case '((selection-first-insert nil 3)
-                  (selection-first-append nil 1)
+  (dolist (case '((selection-first-insert nil 2)
+                  (selection-first-append nil 3)
                   (selection-first-insert t 1)
-                  (selection-first-append t 3)))
+                  (selection-first-append t 2)))
     (pcase-let ((`(,command ,reverse-p ,expected) case))
       (selection-first-test--with-buffer "abc"
         (selection-first-test--select 1 3)
@@ -825,12 +826,12 @@
     (selection-first-insert)
     (should (eq selection-first--state 'insert))
     (should-not mark-active)
-    (should (= 2 (point)))
+    (should (= 1 (point)))
     (insert "日")
     (selection-first-exit-insert)
     (should (eq selection-first--state 'normal))
-    (should (equal "a日bc" (buffer-string)))
-    (should (equal (list (list 0 3 3))
+    (should (equal "日abc" (buffer-string)))
+    (should (equal (list (list 0 2 2))
                    (selection-first-test--triples)))))
 
 (ert-deftest selection-first-scalar-append-retains-native-command-loop ()
@@ -838,10 +839,10 @@
     (selection-first-test--select 1 2)
     (selection-first-append)
     (should (eq selection-first--state 'insert))
-    (should (= 1 (point)))
+    (should (= 2 (point)))
     (insert "Z")
     (selection-first-exit-insert)
-    (should (equal "Zabc" (buffer-string)))))
+    (should (equal "aZbc" (buffer-string)))))
 
 (ert-deftest selection-first-singleton-collapse-finalizes-command-loop-typing ()
   (selection-first-test--with-buffer "abc"
@@ -862,9 +863,9 @@
     (undo-boundary)
     (command-execute #'selection-first-test--insert-unrelated)
     (undo-boundary)
-    (should (equal "axlaterbc" (buffer-string)))
+    (should (equal "xlaterabc" (buffer-string)))
     (selection-first-undo)
-    (should (equal "axbc" (buffer-string)))
+    (should (equal "xabc" (buffer-string)))
     (let ((last-command 'undo))
       (selection-first-undo))
     (should (equal "abc" (buffer-string)))))
@@ -905,10 +906,10 @@
         (should (eq (selection-first--own-session-p) retain-session))))))
 
 (ert-deftest selection-first-plural-insert-targets-directed-endpoints ()
-  (dolist (case '((selection-first-insert nil ((a 3 3) (b 6 6)))
-                  (selection-first-append nil ((a 1 1) (b 4 4)))
+  (dolist (case '((selection-first-insert nil ((a 2 2) (b 5 5)))
+                  (selection-first-append nil ((a 3 3) (b 6 6)))
                   (selection-first-insert t ((a 1 1) (b 4 4)))
-                  (selection-first-append t ((a 3 3) (b 6 6)))))
+                  (selection-first-append t ((a 2 2) (b 5 5)))))
     (pcase-let ((`(,command ,reverse-p ,expected) case))
       (selection-first-test--with-buffer "aa aa"
         (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
@@ -920,8 +921,8 @@
         (should (= 2 (selection-batch-count)))))))
 
 (ert-deftest selection-first-plural-insert-targets-each-mixed-direction-endpoint ()
-  (dolist (case '((selection-first-insert ((forward 3 3) (reverse 4 4)))
-                  (selection-first-append ((forward 1 1) (reverse 6 6)))))
+  (dolist (case '((selection-first-insert ((forward 2 2) (reverse 4 4)))
+                  (selection-first-append ((forward 3 3) (reverse 5 5)))))
     (pcase-let ((`(,command ,expected) case))
       (selection-first-test--with-buffer "aa aa"
         (selection-first-install-ranges
@@ -1241,8 +1242,8 @@
       (should (equal "aXbXcd" (buffer-string))))))
 
 (ert-deftest selection-first-batch-entry-rejects-same-position-endpoints ()
-  (dolist (case '((selection-first-insert ((range 1 3) (caret 3 3)))
-                  (selection-first-append ((caret 1 1) (range 1 3)))))
+  (dolist (case '((selection-first-insert ((range 1 3) (caret 2 2)))
+                  (selection-first-append ((range 1 3) (caret 3 3)))))
     (pcase-let ((`(,command ,ranges) case))
       (selection-first-test--with-buffer "abc"
         (selection-first-install-ranges ranges (caar ranges))
@@ -1385,7 +1386,7 @@
     (save-window-excursion
       (switch-to-buffer (current-buffer))
       (execute-kbd-macro (kbd "a x y <escape>")))
-    (should (equal "xya xyb" (buffer-string)))
+    (should (equal "axy bxy" (buffer-string)))
     (selection-first-undo)
     (should (equal "a b" (buffer-string)))))
 
@@ -1505,7 +1506,7 @@
     (should (eq selection-first--state 'normal))))
 
 (ert-deftest selection-first-singleton-insert-and-append-typing-episodes ()
-  (dolist (fixture '(("i" 2 "axy\nZbc") ("a" 1 "xy\nZabc")))
+  (dolist (fixture '(("i" 1 "xy\nZabc") ("a" 2 "axy\nZbc")))
     (selection-first-test--with-buffer "abc"
       (selection-first-test--select 1 2)
       (save-window-excursion
@@ -1829,9 +1830,9 @@
     (undo-boundary)
     (command-execute #'selection-first-test--insert-unrelated)
     (undo-boundary)
-    (should (equal "axlaterbc" (buffer-string)))
+    (should (equal "xlaterabc" (buffer-string)))
     (selection-first-undo)
-    (should (equal "axbc" (buffer-string)))
+    (should (equal "xabc" (buffer-string)))
     (let ((last-command 'undo))
       (selection-first-undo))
     (should (equal "abc" (buffer-string)))))
@@ -3262,7 +3263,7 @@
     (should (equal "a b c" (buffer-string)))))
 
 (ert-deftest selection-first-typed-repeat-append-and-change ()
-  (dolist (case '(("a" append "Zaa bb" ((next 5 7)) "Zaa Zbb")
+  (dolist (case '(("a" append "aaZ bb" ((next 5 7)) "aaZ bbZ")
                   ("c" change "Z bb" ((next 3 5)) "Z Z")))
     (pcase-let ((`(,key ,kind ,after ,ranges ,repeated) case))
       (selection-first-test--with-buffer "aa bb"
@@ -3582,7 +3583,7 @@
       (should (eq selection-first--state 'insert))
       (undo-boundary)
       (should-error (selection-first-redo) :type 'user-error)
-      (should (equal "aXb" (buffer-string)))
+      (should (equal "Xab" (buffer-string)))
       (should (eq selection-first--state 'normal))
       (should selection-first--normal-active)
       (should-not selection-first--typing-episode)

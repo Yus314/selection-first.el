@@ -190,6 +190,24 @@ SELECTION may be a snapshot value or an entry in the current live session."
   (= (selection-batch-selection-anchor selection)
      (selection-batch-selection-cursor selection)))
 
+(defun selection-batch-selection-directed-cursor-position (selection)
+  "Return SELECTION's character-oriented directed cursor position.
+For a nonempty forward half-open selection, the cursor character starts one
+position before the raw cursor endpoint.  For a backward selection it starts at
+the raw cursor endpoint.  An empty selection has no selected cursor character,
+so its raw caret boundary is returned unchanged, including at accessible EOF."
+  (let ((anchor (selection-batch-selection-anchor selection))
+        (cursor (selection-batch-selection-cursor selection)))
+    (if (< anchor cursor) (1- cursor) cursor)))
+
+(defun selection-batch-selection-directed-insertion-point (selection after)
+  "Return the insertion boundary before or AFTER SELECTION's cursor character.
+Empty selections retain their raw caret boundary for both operations."
+  (if (selection-batch-selection-empty-p selection)
+      (selection-batch-selection-cursor selection)
+    (+ (selection-batch-selection-directed-cursor-position selection)
+       (if after 1 0))))
+
 (defun selection-batch--copy-value (value)
   "Recursively copy mutable containers in VALUE."
   (cond
@@ -1293,10 +1311,10 @@ existing selections keep their IDs and direction, and output is in buffer order.
 Half-open forward cursors denote the preceding character and backward cursors
 denote the following character.  Empty carets denote the following character,
 except at MAXIMUM where they denote the preceding accessible character."
-  (let ((cursor (selection-batch-snapshot-selection-cursor selection)))
+  (let ((cursor (selection-batch-selection-cursor selection)))
     (cond
      ((not (selection-batch-selection-empty-p selection))
-      (if (selection-batch-selection-forward-p selection) (1- cursor) cursor))
+      (selection-batch-selection-directed-cursor-position selection))
      ((< cursor maximum) cursor)
      ((> cursor minimum) (1- cursor))
      (t (user-error "Cannot find from an empty accessible buffer")))))
@@ -1368,7 +1386,8 @@ otherwise select from the old directed cursor to the boundary."
     (selection-batch--map-transform
      snapshot
      (lambda (selection)
-       (let ((cursor (selection-batch-snapshot-selection-cursor selection)))
+       (let ((cursor
+              (selection-batch-selection-directed-cursor-position selection)))
          (save-excursion
            (goto-char cursor)
            (let ((target (if (eq boundary 'beginning)
@@ -1392,7 +1411,8 @@ direction, otherwise the first logical member does."
       snapshot
       (lambda (selection)
         (save-excursion
-          (goto-char (selection-batch-snapshot-selection-cursor selection))
+          (goto-char
+           (selection-batch-selection-directed-cursor-position selection))
           (let* ((beginning (line-beginning-position))
                  (content-end (line-end-position))
                  (end (if (and include-newline (< content-end (point-max)))
