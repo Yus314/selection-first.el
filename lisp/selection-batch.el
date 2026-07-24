@@ -14,6 +14,7 @@
 (require 'selection-batch-org)
 (require 'selection-batch-ui)
 (require 'selection-batch-operators)
+(require 'selection-batch-objects)
 
 (defun selection-batch-export-ranges ()
   "Export the live single-buffer selection set as integer-only plists.

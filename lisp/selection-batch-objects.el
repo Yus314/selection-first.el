@@ -1,0 +1,248 @@
+;;; selection-batch-objects.el --- Conservative pure text objects -*- lexical-binding: t; -*-
+
+;; Copyright (C) 2026 Yus314
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
+;;; Commentary:
+;; Syntax-table-based, single-buffer text objects.  This module only turns an
+;; immutable snapshot into another immutable snapshot; it never installs a
+;; session or creates live positions.
+
+;;; Code:
+
+(require 'cl-lib)
+(require 'selection-batch-core)
+
+(defconst selection-batch--object-kinds
+  '(word WORD double-quote single-quote grave-quote
+    parentheses brackets braces angles)
+  "Canonical kinds accepted by `selection-batch-object-select'.")
+
+(defun selection-batch--object-canonical-kind (kind)
+  "Return canonical text-object KIND, or reject it."
+  (let ((canonical
+         (pcase kind
+           ((or 'word 'WORD 'double-quote 'single-quote 'grave-quote
+                'parentheses 'brackets 'braces 'angles) kind)
+           ((or 'double-quoted-string 'double-quoted 'double) 'double-quote)
+           ((or 'single-quoted-string 'single-quoted 'single) 'single-quote)
+           ((or 'grave-quoted-string 'grave-quoted 'grave 'backtick) 'grave-quote)
+           ((or 'paren 'parens) 'parentheses)
+           ((or 'bracket 'square-brackets) 'brackets)
+           ((or 'brace 'curly-braces) 'braces)
+           ((or 'angle 'angle-brackets) 'angles))))
+    (unless canonical (user-error "Unknown text object kind: %S" kind))
+    canonical))
+
+(defun selection-batch--object-escaped-p (position)
+  "Return non-nil when character at POSITION has odd backslash parity."
+  (let ((cursor (1- position)) (slashes 0))
+    (while (and (>= cursor (point-min)) (eq (char-after cursor) ?\\))
+      (setq slashes (1+ slashes) cursor (1- cursor)))
+    (= 1 (% slashes 2))))
+
+(defun selection-batch--object-probe (cursor predicate)
+  "Choose a character position at CURSOR satisfying PREDICATE.
+Prefer the character under CURSOR, then the character immediately before it.
+This makes a half-open selection ending at an object behave like point in it."
+  (cond
+   ((and (< cursor (point-max)) (funcall predicate cursor)) cursor)
+   ((and (> cursor (point-min)) (funcall predicate (1- cursor))) (1- cursor))
+   (t nil)))
+
+(defun selection-batch--object-word-bounds (cursor big-p)
+  "Return word bounds around CURSOR; use whitespace-delimited words if BIG-P."
+  (let* ((inside
+          (if big-p
+              (lambda (position)
+                (not (eq (char-syntax (char-after position)) ?\ )))
+            (lambda (position)
+              (memq (char-syntax (char-after position)) '(?w ?_)))))
+         (probe (selection-batch--object-probe cursor inside)))
+    (unless probe
+      (user-error "Point is not on a %s object" (if big-p "WORD" "word")))
+    (save-excursion
+      (goto-char probe)
+      (if big-p
+          (let ((beginning
+                 (progn
+                   (goto-char probe)
+                   (while (and (> (point) (point-min))
+                               (funcall inside (1- (point))))
+                     (backward-char))
+                   (point))))
+            (goto-char probe)
+            (while (and (< (point) (point-max)) (funcall inside (point)))
+              (forward-char))
+            (cons beginning (point)))
+        (goto-char probe)
+        (skip-syntax-backward "w_" (point-min))
+        (let ((beginning (point)))
+          (goto-char probe)
+          (skip-syntax-forward "w_" (point-max))
+          (cons beginning (point)))))))
+
+(defun selection-batch--object-quote-pairs (quote cursor)
+  "Return complete QUOTE pairs relevant to CURSOR.
+Quotes escaped by an odd run of backslashes do not delimit.  Syntax-table
+strings/comments are ignored for quote kinds other than the active syntax
+string delimiter.  Signal when CURSOR lies in an unclosed relevant quote."
+  (let (opening pairs)
+    (save-excursion
+      (goto-char (point-min))
+      (while (search-forward (char-to-string quote) nil t)
+        (let* ((position (1- (point)))
+               (state (save-excursion (syntax-ppss position)))
+               (active-string-delimiter
+                (and (nth 3 state)
+                     (eq (char-after (nth 8 state)) quote))))
+          (when (and (not (selection-batch--object-escaped-p position))
+                     (not (nth 4 state))
+                     (or (not (nth 3 state)) active-string-delimiter))
+            (if opening
+                (progn (push (cons opening position) pairs) (setq opening nil))
+              (setq opening position))))))
+    (when (and opening (>= cursor opening))
+      (user-error "Unclosed quoted text object"))
+    (nreverse pairs)))
+
+(defun selection-batch--object-angle-pairs (cursor)
+  "Return explicit conservative nested angle pairs relevant to CURSOR."
+  (let (stack pairs)
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward "[<>]" nil t)
+        (let* ((position (1- (point)))
+               (character (char-after position))
+               (state (save-excursion (syntax-ppss position))))
+          (unless (or (nth 3 state) (nth 4 state)
+                      (selection-batch--object-escaped-p position))
+            (if (eq character ?<)
+                (push position stack)
+              (when stack
+                (push (cons (pop stack) position) pairs)))))))
+    (when (cl-some (lambda (opening) (<= opening cursor)) stack)
+      (user-error "Unclosed angle text object"))
+    (nreverse pairs)))
+
+(defun selection-batch--object-delimiter-pairs (opening closing cursor)
+  "Return syntax-table OPENING/CLOSING pairs relevant to CURSOR."
+  (let (pairs malformed)
+    (save-excursion
+      (goto-char (point-min))
+      (while (search-forward (char-to-string opening) nil t)
+        (let* ((position (1- (point))) (state (save-excursion (syntax-ppss position))))
+          (unless (or (nth 3 state) (nth 4 state)
+                      (selection-batch--object-escaped-p position))
+            (condition-case nil
+                (let ((end (scan-sexps position 1)))
+                  (if (and end (> end position)
+                           (eq (char-before end) closing))
+                      (push (cons position (1- end)) pairs)
+                    (when (<= position cursor) (setq malformed t))))
+              (scan-error
+               (when (<= position cursor) (setq malformed t))))))))
+    (when malformed (user-error "Malformed or unclosed delimited text object"))
+    (nreverse pairs)))
+
+(defun selection-batch--object-containing-pair (pairs cursor count)
+  "Return COUNTth inward-to-outward PAIRS containing CURSOR."
+  (let* ((containing
+          (cl-remove-if-not
+           (lambda (pair) (and (<= (car pair) cursor) (<= cursor (cdr pair))))
+           pairs))
+         (ordered
+          (sort containing
+                (lambda (left right)
+                  (< (- (cdr left) (car left)) (- (cdr right) (car right)))))))
+    (or (nth (1- count) ordered)
+        (user-error "No enclosing text object at nesting count %d" count))))
+
+(defun selection-batch--object-bounds (kind cursor count inner-p)
+  "Find KIND bounds at CURSOR and COUNT nesting, applying INNER-P."
+  (if (memq kind '(word WORD))
+      (progn
+        (unless (= count 1)
+          (user-error "%s objects do not have nesting counts" kind))
+        (selection-batch--object-word-bounds cursor (eq kind 'WORD)))
+    (let* ((spec (pcase kind
+                   ('double-quote '(?\" ?\" quote))
+                   ('single-quote '(?' ?' quote))
+                   ('grave-quote '(?` ?` quote))
+                   ('parentheses '(?\( ?\) delimiter))
+                   ('brackets '(?\[ ?\] delimiter))
+                   ('braces '(?\{ ?\} delimiter))
+                   ('angles '(?< ?> angle))))
+           (opening (nth 0 spec)) (closing (nth 1 spec))
+           (pairs (pcase (nth 2 spec)
+                    ('quote (selection-batch--object-quote-pairs opening cursor))
+                    ('angle (selection-batch--object-angle-pairs cursor))
+                    ('delimiter
+                     (selection-batch--object-delimiter-pairs
+                      opening closing cursor))))
+           (pair (selection-batch--object-containing-pair pairs cursor count))
+           (beginning (car pair)) (end (1+ (cdr pair))))
+      (if inner-p (cons (1+ beginning) (1- end)) (cons beginning end)))))
+
+(defun selection-batch--object-result-selection (source bounds extend)
+  "Build SOURCE's immutable result from BOUNDS according to EXTEND."
+  (let* ((forward (selection-batch-selection-forward-p source))
+         (beginning (car bounds)) (end (cdr bounds))
+         (anchor (if extend
+                     (selection-batch-snapshot-selection-anchor source)
+                   (if forward beginning end)))
+         (cursor (if forward end beginning)))
+    (selection-batch-snapshot-selection-create
+     :id (selection-batch-snapshot-selection-id source)
+     :anchor anchor :cursor cursor)))
+
+(defun selection-batch--object-reject-collisions (snapshot candidate)
+  "Reject overlapping or duplicate selections in CANDIDATE; return a snapshot."
+  (let ((normalization (selection-batch-normalize candidate 'reject)))
+    (when (plist-get (selection-batch-normalization-diagnostics normalization)
+                     :duplicate-ids)
+      (user-error "Text-object results collide"))
+    ;; Normalization sorts by position.  Object transforms are independent and
+    ;; must retain logical source order, so use it only as a validator.
+    (selection-batch-snapshot-with-selections
+     snapshot (selection-batch-snapshot-selections candidate))))
+
+(defun selection-batch-object-select (snapshot kind inner-p &optional count extend)
+  "Purely select text object KIND for every selection in SNAPSHOT.
+INNER-P excludes delimiters.  COUNT defaults to one and chooses the COUNTth
+containing delimiter pair from innermost outward; words only accept one.
+Without EXTEND, each object replaces its source while retaining source ID and
+direction.  With EXTEND, the source anchor is retained and its cursor moves to
+the direction-appropriate object edge.  Plural results are computed
+independently and rejected if they overlap or collide.
+
+Canonical KIND values are `word', `WORD', `double-quote', `single-quote',
+`grave-quote', `parentheses', `brackets', `braces', and `angles'.  Delimiter
+matching is conservative and syntax-table based, except angle brackets use an
+explicit balanced-pair scan.  The function reads but never modifies the source
+buffer and never installs selection state."
+  (selection-batch--assert-readable-snapshot-context snapshot)
+  (setq kind (selection-batch--object-canonical-kind kind)
+        count (or count 1))
+  (unless (memq inner-p '(nil t))
+    (signal 'wrong-type-argument (list 'booleanp inner-p)))
+  (unless (and (integerp count) (> count 0))
+    (user-error "Text object count must be a positive integer"))
+  (unless (memq extend '(nil t))
+    (signal 'wrong-type-argument (list 'booleanp extend)))
+  (with-current-buffer (selection-batch-snapshot-buffer snapshot)
+    (let (output)
+      (dolist (source (append (selection-batch-snapshot-selections snapshot) nil))
+        (let ((bounds (selection-batch--object-bounds
+                       kind
+                       (selection-batch-snapshot-selection-cursor source)
+                       count inner-p)))
+          (push (selection-batch--object-result-selection source bounds extend)
+                output)))
+      (let ((candidate
+             (selection-batch-snapshot-with-selections
+              snapshot (vconcat (nreverse output)))))
+        (selection-batch--object-reject-collisions snapshot candidate)))))
+
+(provide 'selection-batch-objects)
+;;; selection-batch-objects.el ends here

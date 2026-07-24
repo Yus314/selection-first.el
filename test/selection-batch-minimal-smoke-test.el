@@ -16,6 +16,8 @@
 
 (ert-deftest selection-first-standalone-load-is-passive ()
   (should (featurep 'selection-batch))
+  (should (featurep 'selection-batch-objects))
+  (should (functionp 'selection-batch-object-select))
   (should (featurep 'selection-first))
   (should-not selection-first-global-mode)
   (should-not (featurep 'selection-batch-meow))

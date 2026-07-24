@@ -1,0 +1,196 @@
+;;; selection-batch-objects-test.el --- Pure conservative object tests -*- lexical-binding: t; -*-
+
+(require 'ert)
+(require 'cl-lib)
+(require 'selection-batch-objects)
+
+(defun selection-batch-objects-test--snapshot (buffer triples primary)
+  (with-current-buffer buffer
+    (selection-batch-snapshot-create
+     :buffer buffer :buffer-tick (buffer-chars-modified-tick) :generation 7
+     :primary-id primary :narrowing (cons (point-min) (point-max))
+     :selections
+     (vconcat
+      (mapcar (lambda (triple)
+                (selection-batch-snapshot-selection-create
+                 :id (nth 0 triple) :anchor (nth 1 triple) :cursor (nth 2 triple)))
+              triples)))))
+
+(defun selection-batch-objects-test--ranges (snapshot)
+  (mapcar (lambda (selection)
+            (list (selection-batch-snapshot-selection-id selection)
+                  (selection-batch-snapshot-selection-anchor selection)
+                  (selection-batch-snapshot-selection-cursor selection)))
+          (append (selection-batch-snapshot-selections snapshot) nil)))
+
+(defmacro selection-batch-objects-test--with (text triples primary &rest body)
+  (declare (indent 3) (debug t))
+  `(with-temp-buffer
+     (insert ,text)
+     (goto-char (point-min))
+     (let ((snapshot (selection-batch-objects-test--snapshot
+                      (current-buffer) ,triples ,primary)))
+       ,@body)))
+
+(ert-deftest selection-batch-object-module-and-api-exist ()
+  (should (featurep 'selection-batch-objects))
+  (should (equal '(snapshot kind inner-p &optional count extend)
+                 (help-function-arglist #'selection-batch-object-select t))))
+
+(ert-deftest selection-batch-object-word-is-syntax-table-based-and-unicode-aware ()
+  (selection-batch-objects-test--with "élan_日本 + x" '((id 3 3)) 'id
+    (should (equal '((id 1 8))
+                   (selection-batch-objects-test--ranges
+                    (selection-batch-object-select snapshot 'word nil)))))
+  (selection-batch-objects-test--with "foo-bar 日本語" '((id 2 2)) 'id
+    (modify-syntax-entry ?- "w")
+    ;; Rebuild after changing the syntax table: context and positions are stable.
+    (setq snapshot (selection-batch-objects-test--snapshot
+                    (current-buffer) '((id 2 2)) 'id))
+    (should (equal '((id 1 8))
+                   (selection-batch-objects-test--ranges
+                    (selection-batch-object-select snapshot 'word t))))))
+
+(ert-deftest selection-batch-object-WORD-is-whitespace-delimited ()
+  (selection-batch-objects-test--with "α+β\t日本! next" '((id 3 3)) 'id
+    (should (equal '((id 1 4))
+                   (selection-batch-objects-test--ranges
+                    (selection-batch-object-select snapshot 'WORD nil))))))
+
+(ert-deftest selection-batch-object-quotes-handle-odd-even-backslash-parity ()
+  ;; The first interior quote has one backslash and is escaped.
+  (selection-batch-objects-test--with "\"a \\\" b\" tail" '((id 7 7)) 'id
+    (should (equal '((id 1 9))
+                   (selection-batch-objects-test--ranges
+                    (selection-batch-object-select snapshot 'double-quote nil))))
+    (should (equal '((id 2 8))
+                   (selection-batch-objects-test--ranges
+                    (selection-batch-object-select snapshot 'double-quote t)))))
+  ;; Two backslashes make the following quote a real closing delimiter.
+  (selection-batch-objects-test--with "\"a \\\\\" rest" '((id 2 2)) 'id
+    (should (equal '((id 1 7))
+                   (selection-batch-objects-test--ranges
+                    (selection-batch-object-select snapshot 'double-quote nil))))))
+
+(ert-deftest selection-batch-object-all-quote-families-and-empty-inner ()
+  (dolist (case '((single-quote "''") (grave-quote "``")
+                  (double-quote "\"\"")))
+    (selection-batch-objects-test--with (cadr case) '((id 1 1)) 'id
+      (should (equal '((id 2 2))
+                     (selection-batch-objects-test--ranges
+                      (selection-batch-object-select snapshot (car case) t)))))))
+
+(ert-deftest selection-batch-object-delimiter-families-and-point-on-either-edge ()
+  (dolist (case '((parentheses "(x)") (brackets "[x]")
+                  (braces "{x}") (angles "<x>")))
+    (dolist (cursor '(1 3))
+      (selection-batch-objects-test--with (cadr case) `((id ,cursor ,cursor)) 'id
+        (should (equal '((id 1 4))
+                       (selection-batch-objects-test--ranges
+                        (selection-batch-object-select snapshot (car case) nil))))))))
+
+(ert-deftest selection-batch-object-nesting-count-is-innermost-outward ()
+  (selection-batch-objects-test--with "(a (b) c)" '((id 5 5)) 'id
+    (should (equal '((id 4 7))
+                   (selection-batch-objects-test--ranges
+                    (selection-batch-object-select snapshot 'parentheses nil 1))))
+    (should (equal '((id 2 9))
+                   (selection-batch-objects-test--ranges
+                    (selection-batch-object-select snapshot 'parentheses t 2))))))
+
+(ert-deftest selection-batch-object-replace-retains-direction-id-primary-and-context ()
+  (selection-batch-objects-test--with "zero (abc) end" '((back 9 7)) 'back
+    (let ((result (selection-batch-object-select snapshot 'parentheses nil)))
+      (should (equal '((back 11 6))
+                     (selection-batch-objects-test--ranges result)))
+      (should (equal 'back (selection-batch-snapshot-primary-id result)))
+      (should (= 7 (selection-batch-snapshot-generation result)))
+      (should (eq (current-buffer) (selection-batch-snapshot-buffer result)))
+      (should (equal (selection-batch-snapshot-narrowing snapshot)
+                     (selection-batch-snapshot-narrowing result))))))
+
+(ert-deftest selection-batch-object-extend-retains-anchor-and-direction ()
+  (selection-batch-objects-test--with
+      "(abc) xx [def]" '((forward 3 4) (back 13 12)) 'back
+    (should (equal '((forward 3 5) (back 13 11))
+                   (selection-batch-objects-test--ranges
+                    (selection-batch-object-select
+                     snapshot 'word nil nil t))))))
+
+(ert-deftest selection-batch-object-is-pure-and-does-not-install-state ()
+  (selection-batch-objects-test--with "one two" '((id 2 2)) 'id
+    (let ((text (buffer-string))
+          (tick (buffer-chars-modified-tick))
+          (point-before (point))
+          (selection-batch--session nil))
+      (selection-batch-object-select snapshot 'word nil)
+      (should (equal text (buffer-string)))
+      (should (= tick (buffer-chars-modified-tick)))
+      (should (= point-before (point)))
+      (should-not selection-batch--session))))
+
+(ert-deftest selection-batch-object-plural-is-independent-and-preserves-order ()
+  (selection-batch-objects-test--with "(one) [two]" '((second 9 9) (first 3 3)) 'second
+    (let ((result (selection-batch-object-select snapshot 'word nil)))
+      (should (equal '((second 8 11) (first 2 5))
+                     (selection-batch-objects-test--ranges result)))
+      (should (eq 'second (selection-batch-snapshot-primary-id result))))))
+
+(ert-deftest selection-batch-object-plural-rejects-overlap-and-exact-collision ()
+  (dolist (triples '(((a 2 2) (b 4 4)) ((a 2 2) (b 2 2))))
+    (selection-batch-objects-test--with "(abc)" triples 'a
+      (should-error (selection-batch-object-select snapshot 'parentheses nil)
+                    :type 'user-error))))
+
+(ert-deftest selection-batch-object-respects-live-narrowing ()
+  (with-temp-buffer
+    (insert "outside (内) outside")
+    (narrow-to-region 9 12)
+    (let ((snapshot (selection-batch-objects-test--snapshot
+                     (current-buffer) '((id 10 10)) 'id)))
+      (should (equal '((id 9 12))
+                     (selection-batch-objects-test--ranges
+                      (selection-batch-object-select
+                       snapshot 'parentheses nil)))))))
+
+(ert-deftest selection-batch-object-rejects-malformed-and-unclosed-relevant-objects ()
+  (selection-batch-objects-test--with "(abc" '((id 3 3)) 'id
+    (should-error (selection-batch-object-select snapshot 'parentheses nil)
+                  :type 'user-error))
+  (selection-batch-objects-test--with "\"abc" '((id 3 3)) 'id
+    (should-error (selection-batch-object-select snapshot 'double-quote nil)
+                  :type 'user-error))
+  (selection-batch-objects-test--with "<abc" '((id 3 3)) 'id
+    (should-error (selection-batch-object-select snapshot 'angles nil)
+                  :type 'user-error)))
+
+(ert-deftest selection-batch-object-rejects-invalid-count-kind-and-flags ()
+  (selection-batch-objects-test--with "(x)" '((id 2 2)) 'id
+    (dolist (count '(0 -1 1.5 nope))
+      (should-error (selection-batch-object-select
+                     snapshot 'parentheses nil count)))
+    (should-error (selection-batch-object-select snapshot 'unknown nil))
+    (should-error (selection-batch-object-select snapshot 'parentheses 'yes))
+    (should-error (selection-batch-object-select snapshot 'word nil 2))))
+
+(ert-deftest selection-batch-object-rejects-stale-tick-and-narrowing ()
+  (selection-batch-objects-test--with "word" '((id 2 2)) 'id
+    (insert "changed")
+    (should-error (selection-batch-object-select snapshot 'word nil)
+                  :type 'user-error))
+  (selection-batch-objects-test--with "(x) tail" '((id 2 2)) 'id
+    (narrow-to-region 1 4)
+    (should-error (selection-batch-object-select snapshot 'parentheses nil)
+                  :type 'user-error)))
+
+(ert-deftest selection-batch-object-rejects-dead-buffer ()
+  (let ((buffer (generate-new-buffer " *selection-object-dead*")) snapshot)
+    (with-current-buffer buffer
+      (insert "word")
+      (setq snapshot (selection-batch-objects-test--snapshot
+                      buffer '((id 2 2)) 'id)))
+    (kill-buffer buffer)
+    (should-error (selection-batch-object-select snapshot 'word nil)
+                  :type 'user-error)))
+
+;;; selection-batch-objects-test.el ends here

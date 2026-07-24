@@ -12,6 +12,7 @@ exec emacs --batch --quick \
   -l "$test_dir/selection-batch-plan-test.el" \
   -l "$test_dir/selection-batch-ui-test.el" \
   -l "$test_dir/selection-batch-operators-test.el" \
+  -l "$test_dir/selection-batch-objects-test.el" \
   -l "$test_dir/selection-batch-integration-test.el" \
   -l "$test_dir/selection-first-test.el" \
   -l "$test_dir/selection-first-command-golf-corpus.el" \
