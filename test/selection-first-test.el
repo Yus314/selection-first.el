@@ -1333,18 +1333,37 @@
     (selection-first-test--with-buffer "abc def"
       (selection-first-install-ranges '((a 2 2) (b 6 6)) 'a)
       (selection-first-insert)
-      (let ((calls 0)
+      (setq selection-first--selection-history '(old-history)
+            selection-first--selection-redo '(old-redo))
+      (let ((before (selection-first-current-snapshot))
+            (episode selection-first--typing-episode)
+            (history selection-first--selection-history)
+            (redo selection-first--selection-redo)
+            (backend-recipe selection-batch-last-recipe)
+            (central selection-first--last-repeat-recipe)
+            (calls 0)
             (selection-batch--plan-primitive-edit-function
              (lambda (edit)
                (cl-incf calls)
                (if (= calls 2)
                    (error "injected delete failure")
                  (selection-batch--plan-primitive-edit edit)))))
-        (should-error (funcall command) :type 'error))
-      (should (equal "abc def" (buffer-string)))
+        (should-error (funcall command) :type 'error)
+        (should (equal "abc def" (buffer-string)))
+        (should (equal before (selection-first-current-snapshot)))
+        (should (eq episode selection-first--typing-episode))
+        (should (eq history selection-first--selection-history))
+        (should (eq redo selection-first--selection-redo))
+        (should (eq backend-recipe selection-batch-last-recipe))
+        (should (eq central selection-first--last-repeat-recipe)))
       (should (eq selection-first--state 'batch-insert))
+      (should (equal selection-first--batch-insert-fingerprint
+                     (selection-first--batch-fingerprint)))
       (selection-first-batch-insert-string "X")
-      (should (equal "aXbc dXef" (buffer-string))))))
+      (should (equal "aXbc dXef" (buffer-string)))
+      (selection-first-exit-batch-insert)
+      (selection-first-undo)
+      (should (equal "abc def" (buffer-string))))))
 
 (ert-deftest selection-first-batch-insert-typing-episode-one-undo-unit ()
   (selection-first-test--with-buffer "a b"
@@ -3641,6 +3660,82 @@
     (should (equal "AB" (buffer-string)))
     (should (eq selection-first--state 'normal))
     (should-not (selection-batch-active-p))))
+
+(ert-deftest selection-first-find-publication-is-watcher-atomic ()
+  (dolist (case '((selection-first-find-forward nil ((a 1 1)))
+                  (selection-first-till-forward t ((a 1 1) (b 5 5)))))
+    (pcase-let ((`(,command ,plural ,ranges) case))
+      (dolist (hostility '(signal mutate))
+        (selection-first-test--with-buffer "aXa aXa"
+          (if plural
+              (selection-first-install-ranges ranges 'a)
+            (goto-char 1))
+          ;; Establish a valid prior recipe, then reset and prove repeat in both
+          ;; cardinalities without publishing a new recipe.
+          (selection-first-find-forward ?X)
+          (if plural
+              (selection-first-install-ranges ranges 'a)
+            (selection-first-collapse)
+            (goto-char 1))
+          (selection-first-repeat-find)
+          (if plural
+              (selection-first-install-ranges ranges 'a)
+            (selection-first-collapse)
+            (goto-char 1))
+          (setq selection-first--last-find-recipe
+                '(:character ?a :direction backward :inclusive t
+                  :extend nil :count 1)
+                selection-first--selection-history '(old-history)
+                selection-first--selection-redo '(old-redo)
+                selection-first--last-repeat-recipe '(central old)
+                selection-first--last-object-recipe '(object old))
+          (let* ((before (selection-first-current-snapshot))
+                 (before-triples (selection-first-test--triples))
+                 (before-generation
+                  (selection-batch-snapshot-generation before))
+                 (before-owned (selection-first--own-session-p))
+                 (before-state selection-first--state)
+                 (watcher
+                  (lambda (_symbol new operation _where)
+                    (when (eq operation 'set)
+                      (setq selection-first--selection-history '(corrupt)
+                            selection-first--selection-redo '(corrupt)
+                            selection-first--last-repeat-recipe '(central corrupt)
+                            selection-first--last-object-recipe '(object corrupt))
+                      (if (eq hostility 'signal)
+                          (error "hostile find watcher")
+                        (setcar (cdr new) ?z))))))
+            (add-variable-watcher 'selection-first--last-find-recipe watcher)
+            (unwind-protect
+                (should-error (funcall command ?X) :type 'error)
+              (remove-variable-watcher
+               'selection-first--last-find-recipe watcher))
+            (should (equal before-triples (selection-first-test--triples)))
+            (should (= before-generation
+                       (selection-batch-snapshot-generation
+                        (selection-first-current-snapshot))))
+            (should (eq before-owned (selection-first--own-session-p)))
+            (should (eq before-state selection-first--state))
+            (should (equal '(old-history) selection-first--selection-history))
+            (should (equal '(old-redo) selection-first--selection-redo))
+            (should (equal '(central old)
+                           selection-first--last-repeat-recipe))
+            (should (equal '(object old) selection-first--last-object-recipe))
+            (should (equal '(:character ?a :direction backward :inclusive t
+                             :extend nil :count 1)
+                           selection-first--last-find-recipe))))))))
+
+(ert-deftest selection-first-find-publication-does-not-alias-watcher-input ()
+  (selection-first-test--with-buffer "aXa"
+    (goto-char 1)
+    (let* (published
+           (watcher (lambda (_symbol new operation _where)
+                     (when (eq operation 'set) (setq published new)))))
+      (add-variable-watcher 'selection-first--last-find-recipe watcher)
+      (unwind-protect (selection-first-find-forward ?X)
+        (remove-variable-watcher 'selection-first--last-find-recipe watcher))
+      (should (equal published selection-first--last-find-recipe))
+      (should-not (eq published selection-first--last-find-recipe)))))
 
 (provide 'selection-first-test)
 ;;; selection-first-test.el ends here

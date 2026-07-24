@@ -70,10 +70,23 @@
         (setq position next)))
     copy))
 
+(defvar selection-batch--plan-copy-ancestors nil
+  "Mutable containers currently being copied, for cycle rejection.")
+
 (defun selection-batch--plan-copy-value (value)
   "Recursively copy mutable containers in VALUE.
-Buffer and marker objects retain identity.  Strings retain text properties."
-  (cond
+Buffer and marker objects retain identity.  Strings retain text properties.
+Cyclic mutable values are rejected rather than retained or recursed forever."
+  (let* ((compound (or (stringp value) (consp value) (recordp value)
+                       (vectorp value) (hash-table-p value)))
+         (selection-batch--plan-copy-ancestors
+          (or selection-batch--plan-copy-ancestors
+              (make-hash-table :test #'eq))))
+    (when (and compound (gethash value selection-batch--plan-copy-ancestors))
+      (user-error "Cyclic mutable values cannot be stored in an immutable plan"))
+    (when compound (puthash value t selection-batch--plan-copy-ancestors))
+    (unwind-protect
+        (cond
    ((stringp value) (selection-batch--plan-copy-string value))
    ((consp value)
     (cons (selection-batch--plan-copy-value (car value))
@@ -96,7 +109,9 @@ Buffer and marker objects retain identity.  Strings retain text properties."
                           (selection-batch--plan-copy-value item) copy))
                value)
       copy))
-   (t value)))
+   (t value))
+      (when compound
+        (remhash value selection-batch--plan-copy-ancestors)))))
 
 (defun selection-batch--recipe-unsafe-value-p (value)
   "Return non-nil when VALUE recursively retains live selection position state."
@@ -228,7 +243,8 @@ Buffer and marker objects retain identity.  Strings retain text properties."
   (selection-batch--edit-create
    :selection-id (selection-batch--plan-copy-value selection-id)
    :logical-index logical-index :beginning beginning :end end
-   :replacement (and (stringp replacement) (copy-sequence replacement))
+   :replacement (and (stringp replacement)
+                     (selection-batch--plan-copy-string replacement))
    :result (and result (selection-batch--copy-result-selection result))
    :tie-break (if (null tie-break) logical-index tie-break)))
 
@@ -249,8 +265,9 @@ Buffer and marker objects retain identity.  Strings retain text properties."
   (selection-batch--edit-end edit))
 
 (defun selection-batch-edit-replacement (edit)
-  "Return a copy of EDIT's replacement string."
-  (copy-sequence (selection-batch--edit-replacement edit)))
+  "Return a deep copy of EDIT's replacement string."
+  (selection-batch--plan-copy-string
+   (selection-batch--edit-replacement edit)))
 
 (defun selection-batch-edit-result (edit)
   "Return a copy of EDIT's explicit result selection."
@@ -271,7 +288,8 @@ Buffer and marker objects retain identity.  Strings retain text properties."
    :beginning (selection-batch--edit-beginning edit)
    :end (selection-batch--edit-end edit)
    :replacement (and (stringp (selection-batch--edit-replacement edit))
-                     (copy-sequence (selection-batch--edit-replacement edit)))
+                     (selection-batch--plan-copy-string
+                      (selection-batch--edit-replacement edit)))
    :result (and (selection-batch--edit-result edit)
                 (selection-batch--copy-result-selection
                  (selection-batch--edit-result edit)))

@@ -998,5 +998,47 @@
               (delete-overlay overlay)))
         (set-marker marker nil)))))
 
+(ert-deftest selection-batch-replacement-properties-are-deeply-immutable ()
+  (selection-batch-plan-test--with-session "a" '((a 1 2)) 'a
+    (let* ((table (make-hash-table :test #'equal))
+           (key (list 'key))
+           (nested (list (vector 'original) table))
+           (replacement (copy-sequence "X")))
+      (puthash key (list 'value) table)
+      (put-text-property 0 1 'payload nested replacement)
+      (let* ((source (selection-batch-current-snapshot))
+             (edit (selection-batch-plan-test--edit 'a 0 1 2 replacement 1 2))
+             (plan (selection-batch-plan-test--plan source (vector edit) '((a 1 2))))
+             (accessor (selection-batch-edit-replacement edit))
+             (plan-edit (aref (selection-batch-plan-edits plan) 0))
+             (plan-copy (selection-batch-edit-replacement plan-edit)))
+        ;; Mutate every public/source route after ingress.
+        (aset (car nested) 0 'source-corrupt)
+        (setcar (gethash key table) 'source-value-corrupt)
+        (setcar key 'source-key-corrupt)
+        (aset (car (get-text-property 0 'payload accessor)) 0 'accessor-corrupt)
+        (aset (car (get-text-property 0 'payload plan-copy)) 0 'plan-copy-corrupt)
+        (selection-batch-apply-plan plan)
+        (should (equal "X" (buffer-string)))
+        (let* ((stored (get-text-property 1 'payload))
+               (stored-table (cadr stored))
+               stored-key stored-value)
+          (should (equal 'original (aref (car stored) 0)))
+          (maphash (lambda (k v) (setq stored-key k stored-value v)) stored-table)
+          (should (equal '(key) stored-key))
+          (should (equal '(value) stored-value)))))))
+
+(ert-deftest selection-batch-replacement-property-cycles-are-rejected ()
+  (let ((cycle (vector nil))
+        (replacement (copy-sequence "X")))
+    (aset cycle 0 cycle)
+    (put-text-property 0 1 'payload cycle replacement)
+    (should-error
+     (selection-batch-edit-create
+      :selection-id 'a :logical-index 0 :beginning 1 :end 1
+      :replacement replacement
+      :result (selection-batch-plan-test--selection 'a 1 2))
+     :type 'user-error)))
+
 (provide 'selection-batch-plan-test)
 ;;; selection-batch-plan-test.el ends here

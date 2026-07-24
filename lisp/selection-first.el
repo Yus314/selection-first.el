@@ -985,6 +985,35 @@ Optionally DEMOTE-SINGLE.  Clear selection history on a HISTORY-BARRIER."
     (selection-first--record-selection-transition before after limit)
     after))
 
+(defun selection-first--commit-find-recipe (recipe)
+  "Publish a defensive copy of RECIPE and reject hostile watcher mutation."
+  (let* ((expected (selection-batch--plan-copy-value recipe))
+         (publication (selection-batch--plan-copy-value expected)))
+    (setq selection-first--last-find-recipe publication)
+    (unless (equal selection-first--last-find-recipe expected)
+      (error "A variable watcher mutated selection-first find state"))
+    ;; Detach committed state from references retained by a non-mutating watcher.
+    (selection-batch--restore-watched-global
+     'selection-first--last-find-recipe expected)))
+
+(defun selection-first--restore-find-transaction
+    (snapshot owned history redo find central object state fingerprint)
+  "Compensate every frontend domain touched by failed find publication."
+  (if owned
+      (selection-batch-install-snapshot snapshot t)
+    (when (selection-first--own-session-p) (selection-batch-collapse))
+    (selection-first-install-snapshot snapshot))
+  (setq selection-first--selection-history history
+        selection-first--selection-redo redo
+        selection-first--state state
+        selection-first--batch-insert-fingerprint fingerprint)
+  (selection-batch--restore-watched-global
+   'selection-first--last-find-recipe find)
+  (selection-batch--restore-watched-global
+   'selection-first--last-repeat-recipe central)
+  (selection-batch--restore-watched-global
+   'selection-first--last-object-recipe object))
+
 (defun selection-first--find-character
     (character count direction inclusive extend prompt)
   "Read or use CHARACTER and apply one counted find recipe described by other args."
@@ -1001,9 +1030,28 @@ Optionally DEMOTE-SINGLE.  Clear selection history on a HISTORY-BARRIER."
                  (selection-batch-snapshot-generation
                   (selection-batch-current-snapshot)))
         (user-error "Selection set changed while prompting")))
-    (let ((result (selection-first--execute-find-recipe recipe)))
-      (setq selection-first--last-find-recipe (copy-tree recipe))
-      result)))
+    (let ((owned (selection-first--own-session-p))
+          (history (selection-batch--plan-copy-value
+                    selection-first--selection-history))
+          (redo (selection-batch--plan-copy-value selection-first--selection-redo))
+          (old-find (selection-batch--plan-copy-value
+                     selection-first--last-find-recipe))
+          (central (selection-batch--plan-copy-value
+                    selection-first--last-repeat-recipe))
+          (object (selection-batch--plan-copy-value
+                   selection-first--last-object-recipe))
+          (state selection-first--state)
+          (fingerprint (selection-batch--plan-copy-value
+                        selection-first--batch-insert-fingerprint)))
+      (let ((result (selection-first--execute-find-recipe recipe)))
+        (condition-case err
+            (progn
+              (selection-first--commit-find-recipe recipe)
+              result)
+          ((error quit)
+           (selection-first--restore-find-transaction
+            before owned history redo old-find central object state fingerprint)
+           (signal (car err) (cdr err))))))))
 
 (defmacro selection-first--define-find-command
     (name direction inclusive extend prompt description)
@@ -1631,7 +1679,11 @@ invoke or replay `self-insert-command'."
            (selection-first--require-batch-insert) nil)))
        '(backward-delete 1))
     ((error quit)
-     (unless (selection-first--own-session-p)
+     (if (and (eq selection-first--state 'batch-insert)
+              (selection-first--own-session-p))
+         ;; Compensation restores contents but advances the modification tick.
+         (setq selection-first--batch-insert-fingerprint
+               (selection-first--batch-fingerprint))
        (selection-first--discard-typing-episode
         selection-first--typing-episode)
        (selection-first--set-state 'normal))
@@ -1648,7 +1700,11 @@ invoke or replay `self-insert-command'."
            (selection-first--require-batch-insert) t)))
        '(forward-delete 1))
     ((error quit)
-     (unless (selection-first--own-session-p)
+     (if (and (eq selection-first--state 'batch-insert)
+              (selection-first--own-session-p))
+         ;; Compensation restores contents but advances the modification tick.
+         (setq selection-first--batch-insert-fingerprint
+               (selection-first--batch-fingerprint))
        (selection-first--discard-typing-episode
         selection-first--typing-episode)
        (selection-first--set-state 'normal))
