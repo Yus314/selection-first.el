@@ -82,9 +82,9 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 
 Positive counts use Emacs's existing argument entry before the owned command,
 for example `M-1 M-0 n` (tenth next character) or `M-2 f x` (second following
-`x`). Object suffixes are `w`, `W`, `n`, `p`, `u`, `"`, `'`, `` ` ``, `(`, `[`, `{`, and `<`;
+`x`). Object suffixes are `w`, `W`, `n`, `p`, `u`, `i`, `"`, `'`, `` ` ``, `(`, `[`, `{`, and `<`;
 positive counts choose enclosing delimiter nesting from innermost outward (word,
-number, and paragraph objects accept only one). Number inner/whole both select a
+number, paragraph, and indentation-block objects accept only one). Number inner/whole both select a
 standalone optional-minus ASCII integer; unsupported numeric forms fail rather
 than selecting a partial token. Paragraph inner selects a maximal run of
 nonempty lines including its content-line newlines; whole additionally includes
@@ -92,7 +92,9 @@ the following run of empty-line separators. Argument inner `z u` trims portable
 whitespace inside the containing `()`, `[]`, or `{}` argument; whole `Z u`
 includes exactly one adjacent comma/semicolon according to first/middle/last
 ownership. Positive counts select enclosing argument containers from innermost
-outward. Other command families do not silently acquire count semantics. Zero,
+outward. Indentation-block inner `z i` selects contiguous lines at least as
+indented as the cursor line and trims boundary blank lines; whole `Z i` retains
+those blanks. Other command families do not silently acquire count semantics. Zero,
 negative, and malformed counts are rejected. The argument digits are not new modal
 bindings, and no existing binding was reassigned.
 

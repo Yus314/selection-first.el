@@ -13,7 +13,7 @@ Baseline before this tranche: 474 normal ERT tests, 3 minimal smoke tests,
 | Number | Select the standalone integer at each directed cursor | Portable v1 contract below | Implemented | 480/480 pass | Provisional | Pending | `z n` / `Z n`; extend uses `M-z n` / `M-Z n` | Pinned Kakoune changes a backward number selection to forward; strict mixed-direction parity is not established |
 | Paragraph | Select the containing paragraph | Portable v1 contract below | Implemented | 483/483 pass | Provisional | Pending | `z p` / `Z p`; extend uses `M-z p` / `M-Z p` | Pinned Kakoune normalizes backward direction and exposes inconsistent count-2 inner/whole expansion |
 | Argument | Select the containing argument | Portable v1 contract below | Implemented | 488/488 pass | Provisional | Pending | `z u` / `Z u`; extend uses `M-z u` / `M-Z u` | Mixed-direction and syntax-table equivalence are not certified against pinned Kakoune |
-| Indentation block | Select the containing indentation block | Not frozen | Planned | Not started | Provisional | Pending | `i` suffix candidate | Tabs, blanks, and enclosing-level policy not probed |
+| Indentation block | Select the containing indentation block | Portable v1 contract below | Implemented | 492/492 pass | Provisional | Pending | `z i` / `Z i`; extend uses `M-z i` / `M-Z i` | Pinned Kakoune ignores count and normalizes backward direction |
 | Nested object | Select nested/enclosing object results | Disposition not frozen | Investigation required | Not started | Provisional | Pending | None | May be redundant with existing positive-count enclosing objects |
 
 ## Number object v1
@@ -97,6 +97,31 @@ probes on `f( aa,  bb, cc )` returned raw Kakoune descriptors `1.4,1.5`,
 events. The inventory remains provisional: direction preservation and
 syntax-table comment/string behavior have not yet passed a strict shared
 observable fixture on both runners.
+
+## Indentation-block object v1
+
+- Visual indentation expands spaces by one column and tabs to the next owner
+  buffer `tab-width` boundary.
+- The block extends across blank lines and lines at least as indented as the
+  cursor line, stopping at the first less-indented nonblank line on each side.
+- A blank cursor line inherits the nearest previous nonblank indentation; only
+  when none exists does it inherit the next nonblank line. All-whitespace
+  accessible buffers reject atomically.
+- Inner trims whitespace-only boundary lines; whole retains them. Internal blank
+  lines remain part of both forms.
+- Point-max receives the shared previous-character fallback. Count is restricted
+  to one because pinned Kakoune accepts but ignores larger counts.
+- The owner-buffer line index and nearest-less-indented boundaries are built in
+  one linear-time preprocessing pass per invocation; each selection uses binary
+  line lookup and constant-time bounds. Result IDs, order, directions, primary,
+  collision rejection, history, and repeat use the shared object contracts.
+
+Suffix `i` matches pinned Kakoune and is unambiguous beneath the closed object
+prefixes despite normal-state `i` remaining insertion. Pinned probes on
+`root\n\n  a\n    deep\n  b\n\nnext\n` returned `3.1,5.4` for inner and
+`2.1,6.1` for whole; count 2 returned the same ranges. The byte ranges and
+two-event sequences match selection-first, but pinned Kakoune rewrites a
+backward source forward, so strict certification remains provisional.
 
 ## Input-method committed-text spike
 

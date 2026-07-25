@@ -293,6 +293,32 @@ prefixes. Pinned singleton probes match inner and whole selected bytes, but
 strict certification remains provisional pending adversarial mixed-direction
 and syntax-table-equivalence fixtures.
 
+## Indentation-block object
+
+Portable v1 computes visual indentation from spaces and tabs using the snapshot
+owner buffer's `tab-width`. Starting from the directed cursor line, it includes
+contiguous blank lines and nonblank lines whose indentation is at least the
+reference indentation; the first less-indented nonblank line stops each edge.
+A blank cursor line inherits the nearest previous nonblank indentation, falling
+forward only when no previous nonblank line exists. A whitespace-only accessible
+buffer has no indentation object and is rejected.
+
+Inner `z i` trims whitespace-only lines from both outer edges, while whole
+`Z i` retains them. Internal blank lines remain selected. A point-max cursor
+uses the preceding character as its half-open endpoint. Count values other than
+one are rejected because pinned Kakoune ignores indentation-object count rather
+than exposing a distinct enclosing level. The line index and nearest
+less-indented boundaries are built once in linear time per snapshot invocation;
+each selection then uses binary line lookup plus constant-time bounds. Tabs are
+interpreted only in the owner buffer, and all
+shared plural direction/primary/collision/history/repeat invariants apply.
+
+Pinned probes on `root\n\n  a\n    deep\n  b\n\nnext\n` returned `3.1,5.4`
+for inner and `2.1,6.1` for whole; count 2 returned the same descriptors.
+selection-first reaches the same singleton bytes in two events, but preserves a
+backward source direction where pinned Kakoune normalizes it forward. Strict
+command-golf certification therefore remains provisional.
+
 ## Tests
 
 Run the source gates with:

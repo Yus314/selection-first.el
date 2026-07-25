@@ -284,6 +284,84 @@
     (should-error (selection-batch-object-select snapshot 'argument t)
                   :type 'user-error)))
 
+(ert-deftest selection-batch-object-indent-block-inner-whole-and-blank-inheritance ()
+  (let ((text "root\n\n  a\n    deep\n  b\n\nnext\n"))
+    (dolist (cursor '(9 22 24))
+      (selection-batch-objects-test--with text `((id ,cursor ,cursor)) 'id
+        (should (equal '((id 7 24))
+                       (selection-batch-objects-test--ranges
+                        (selection-batch-object-select snapshot 'indent-block t))))
+        (should (equal '((id 6 25))
+                       (selection-batch-objects-test--ranges
+                        (selection-batch-object-select snapshot 'indent-block nil))))))
+    (selection-batch-objects-test--with text '((id 15 15)) 'id
+      (should (equal '((id 11 20))
+                     (selection-batch-objects-test--ranges
+                      (selection-batch-object-select snapshot 'indent-block t)))))
+    ;; A blank line inherits the nearest previous nonblank indentation; at the
+    ;; first separator this therefore selects the enclosing top-level block.
+    (selection-batch-objects-test--with text '((id 6 6)) 'id
+      (should (equal '((id 1 30))
+                     (selection-batch-objects-test--ranges
+                      (selection-batch-object-select snapshot 'indent-block t)))))))
+
+(ert-deftest selection-batch-object-indent-block-tabs-owner-and-failures ()
+  (let ((owner (generate-new-buffer " *selection-indent-owner*")))
+    (unwind-protect
+        (with-current-buffer owner
+          (insert "root\n\tchild\n\t  deep\nnext\n")
+          (setq-local tab-width 4)
+          (let ((snapshot (selection-batch-objects-test--snapshot
+                           owner '((id 8 8)) 'id)))
+            (with-temp-buffer
+              (setq-local tab-width 16)
+              (let ((result (selection-batch-object-select
+                             snapshot 'indent-block t)))
+                (should (eq owner (selection-batch-snapshot-buffer result)))
+                (should (equal '((id 6 21))
+                               (selection-batch-objects-test--ranges result)))))))
+      (when (buffer-live-p owner) (kill-buffer owner))))
+  (selection-batch-objects-test--with " \t\n" '((id 2 2)) 'id
+    (should-error (selection-batch-object-select snapshot 'indent-block t)
+                  :type 'user-error))
+  (selection-batch-objects-test--with "root\n  a\nnext\n" '((id 8 8)) 'id
+    (should-error (selection-batch-object-select snapshot 'indent-block t 2)
+                  :type 'user-error))
+  (selection-batch-objects-test--with
+      "root\n  a\n  b\nnext\n" '((a 8 8) (b 12 12)) 'b
+    (let ((text (buffer-string)) (undo buffer-undo-list))
+      (should-error (selection-batch-object-select snapshot 'indent-block t)
+                    :type 'user-error)
+      (should (equal text (buffer-string)))
+      (should (eq undo buffer-undo-list)))))
+
+(ert-deftest selection-batch-object-indent-block-boundary-regressions ()
+  (selection-batch-objects-test--with "\n\n  a\nnext\n" '((lead 1 1)) 'lead
+    (should (equal '((lead 3 7))
+                   (selection-batch-objects-test--ranges
+                    (selection-batch-object-select snapshot 'indent-block t))))
+    (should (equal '((lead 1 7))
+                   (selection-batch-objects-test--ranges
+                    (selection-batch-object-select snapshot 'indent-block nil)))))
+  (dolist (case '(("root\n  a\n" 10 6 10)
+                  ("root\n  a" 9 6 9)))
+    (selection-batch-objects-test--with
+        (nth 0 case) `((eof ,(nth 1 case) ,(nth 1 case))) 'eof
+      (let ((result (selection-batch-object-select snapshot 'indent-block t)))
+        (should (equal `((eof ,(nth 2 case) ,(nth 3 case)))
+                       (selection-batch-objects-test--ranges result)))
+        (should (eq 'eof (selection-batch-snapshot-primary-id result))))))
+  (with-temp-buffer
+    (insert "xxroot\n  a\nnextyy")
+    (narrow-to-region 3 16)
+    (let* ((snapshot (selection-batch-objects-test--snapshot
+                      (current-buffer) '((narrow 10 10)) 'narrow))
+           (result (selection-batch-object-select snapshot 'indent-block t)))
+      (should (equal '((narrow 8 12))
+                     (selection-batch-objects-test--ranges result)))
+      (should (equal '(3 . 16)
+                     (selection-batch--snapshot-narrowing result))))))
+
 (ert-deftest selection-batch-object-quotes-handle-odd-even-backslash-parity ()
   ;; The first interior quote has one backslash and is escaped.
   (selection-batch-objects-test--with "\"a \\\" b\" tail" '((id 7 7)) 'id

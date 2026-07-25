@@ -4217,5 +4217,38 @@
       (should (equal text (buffer-string)))
       (should (eq undo buffer-undo-list)))))
 
+(ert-deftest selection-first-indent-block-plural-history-repeat-and-failure-contract ()
+  (selection-first-test--with-buffer "root\n  a\nnext\n  b\nend\n"
+    (selection-first-install-ranges '((a 8 8) (b 18 17)) 'b)
+    (let ((text (buffer-string)) (undo buffer-undo-list))
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (execute-kbd-macro (kbd "z i")))
+      (should (equal '((a 6 10) (b 19 15))
+                     (selection-first-test--triples)))
+      (should (eq 'b (selection-batch-snapshot-primary-id
+                      (selection-first-current-snapshot))))
+      (should (equal text (buffer-string)))
+      (should (eq undo buffer-undo-list))
+      (selection-first-selection-undo)
+      (should (equal '((a 8 8) (b 18 17))
+                     (selection-first-test--triples)))
+      (selection-first-selection-redo)
+      (should (equal '((a 6 10) (b 19 15))
+                     (selection-first-test--triples))))
+    (selection-first-install-ranges '((next 8 8)) 'next)
+    (selection-first-repeat-object)
+    (should (equal '((0 6 10)) (selection-first-test--triples)))
+    (let ((before (selection-first-test--selection-state))
+          (history (copy-tree selection-first--selection-history))
+          (redo (copy-tree selection-first--selection-redo))
+          (recipe (copy-sequence selection-first--last-object-recipe)))
+      (should-error (selection-first-select-object 'indent-block t nil 2)
+                    :type 'user-error)
+      (should (equal before (selection-first-test--selection-state)))
+      (should (equal history selection-first--selection-history))
+      (should (equal redo selection-first--selection-redo))
+      (should (equal recipe selection-first--last-object-recipe)))))
+
 (provide 'selection-first-test)
 ;;; selection-first-test.el ends here

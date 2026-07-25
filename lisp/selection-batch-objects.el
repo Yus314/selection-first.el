@@ -14,7 +14,8 @@
 (require 'selection-batch-core)
 
 (defconst selection-batch--object-kinds
-  '(word WORD number paragraph argument double-quote single-quote grave-quote
+  '(word WORD number paragraph argument indent-block
+    double-quote single-quote grave-quote
     parentheses brackets braces angles)
   "Canonical kinds accepted by `selection-batch-object-select'.")
 
@@ -22,7 +23,7 @@
   "Return canonical text-object KIND, or reject it."
   (let ((canonical
          (pcase kind
-           ((or 'word 'WORD 'number 'paragraph 'argument
+           ((or 'word 'WORD 'number 'paragraph 'argument 'indent-block
                 'double-quote 'single-quote 'grave-quote
                 'parentheses 'brackets 'braces 'angles) kind)
            ((or 'double-quoted-string 'double-quoted 'double) 'double-quote)
@@ -37,6 +38,9 @@
 
 (defvar selection-batch--object-argument-index-cache nil
   "Invocation-local immutable argument-container index.")
+
+(defvar selection-batch--object-indent-index-cache nil
+  "Invocation-local immutable indentation-line index.")
 
 (defun selection-batch--object-escaped-p (position)
   "Return non-nil when character at POSITION has odd backslash parity."
@@ -334,6 +338,155 @@ non-first last argument owns its preceding separator."
           (cons (nth (1- argument-index) separators) raw-end))
          (t (cons raw-beginning raw-end)))))))
 
+(defun selection-batch--object-indent-column (beginning end)
+  "Return visual indentation between BEGINNING and END using owner `tab-width'."
+  (let ((position beginning) (column 0) (width (max 1 tab-width)) done)
+    (while (and (< position end) (not done))
+      (pcase (char-after position)
+        (?\s (setq column (1+ column)))
+        (?\t (setq column (* (1+ (/ column width)) width)))
+        (_ (setq done t)))
+      (unless done (setq position (1+ position))))
+    column))
+
+(defun selection-batch--object-indent-blank-p (beginning end)
+  "Return non-nil when BEGINNING through END contains only space or tab."
+  (let ((position beginning))
+    (while (and (< position end)
+                (memq (char-after position) '(?\s ?\t)))
+      (setq position (1+ position)))
+    (= position end)))
+
+(defun selection-batch--object-indent-index-put (lines index property value)
+  "Set PROPERTY to VALUE in indexed LINES entry INDEX."
+  (aset lines index (plist-put (aref lines index) property value)))
+
+(defun selection-batch--object-indent-index ()
+  "Return a vector describing every accessible logical line once."
+  (save-excursion
+    (goto-char (point-min))
+    (let (entries)
+      (while (< (point) (point-max))
+        (let* ((beginning (point))
+               (line-end (line-end-position))
+               (end (if (< line-end (point-max)) (1+ line-end) line-end))
+               (blank (selection-batch--object-indent-blank-p
+                       beginning line-end)))
+          (push (list :beginning beginning :end end :blank blank
+                      :indent (and (not blank)
+                                   (selection-batch--object-indent-column
+                                    beginning line-end)))
+                entries)
+          (goto-char end)))
+      (let* ((lines (vconcat (nreverse entries)))
+             (length (length lines))
+             last-indent next-indent last-nonblank next-nonblank stack)
+        ;; Blank lines inherit the nearest previous nonblank indentation, or the
+        ;; nearest following one only when there is no previous nonblank line.
+        (dotimes (index length)
+          (let ((line (aref lines index)))
+            (if (plist-get line :blank)
+                (when last-indent
+                  (selection-batch--object-indent-index-put
+                   lines index :effective-indent last-indent))
+              (setq last-indent (plist-get line :indent))
+              (selection-batch--object-indent-index-put
+               lines index :effective-indent last-indent))))
+        (dotimes (offset length)
+          (let* ((index (- length offset 1))
+                 (line (aref lines index)))
+            (if (plist-get line :blank)
+                (when (null (plist-get line :effective-indent))
+                  (selection-batch--object-indent-index-put
+                   lines index :effective-indent next-indent))
+              (setq next-indent (plist-get line :indent)))))
+        ;; Global nearest-nonblank tables make inner trimming constant-time.
+        (dotimes (index length)
+          (unless (plist-get (aref lines index) :blank)
+            (setq last-nonblank index))
+          (selection-batch--object-indent-index-put
+           lines index :previous-nonblank last-nonblank))
+        (dotimes (offset length)
+          (let ((index (- length offset 1)))
+            (unless (plist-get (aref lines index) :blank)
+              (setq next-nonblank index))
+            (selection-batch--object-indent-index-put
+             lines index :next-nonblank next-nonblank)))
+        ;; Monotonic stacks find the nearest strictly less-indented nonblank
+        ;; line on each side. Equal indentation remains inside the block.
+        (dotimes (index length)
+          (let* ((line (aref lines index))
+                 (indent (plist-get line :effective-indent))
+                 (candidates stack))
+            (when indent
+              (while (and candidates
+                          (>= (plist-get (aref lines (car candidates)) :indent)
+                              indent))
+                (pop candidates))
+              (selection-batch--object-indent-index-put
+               lines index :previous-less (car candidates))
+              (unless (plist-get line :blank)
+                (setq stack candidates)
+                (push index stack)))))
+        (setq stack nil)
+        (dotimes (offset length)
+          (let* ((index (- length offset 1))
+                 (line (aref lines index))
+                 (indent (plist-get line :effective-indent))
+                 (candidates stack))
+            (when indent
+              (while (and candidates
+                          (>= (plist-get (aref lines (car candidates)) :indent)
+                              indent))
+                (pop candidates))
+              (selection-batch--object-indent-index-put
+               lines index :next-less (car candidates))
+              (unless (plist-get line :blank)
+                (setq stack candidates)
+                (push index stack)))))
+        lines))))
+
+(defun selection-batch--object-indent-line-at (cursor)
+  "Return indexed line ordinal at CURSOR with a point-max fallback."
+  (let* ((lines selection-batch--object-indent-index-cache)
+         (probe (if (and (= cursor (point-max)) (> cursor (point-min)))
+                    (1- cursor)
+                  cursor))
+         (low 0) (high (1- (length lines))) found)
+    (while (<= low high)
+      (let* ((middle (/ (+ low high) 2))
+             (line (aref lines middle))
+             (beginning (plist-get line :beginning))
+             (end (plist-get line :end)))
+        (cond ((< probe beginning) (setq high (1- middle)))
+              ((>= probe end) (setq low (1+ middle)))
+              (t (setq found middle low (1+ high))))))
+    (or found (user-error "Point is not on an indentation block"))))
+
+(defun selection-batch--object-indent-reference (line-index)
+  "Return inherited indentation for indexed LINE-INDEX."
+  (or (plist-get (aref selection-batch--object-indent-index-cache line-index)
+                 :effective-indent)
+      (user-error "Whitespace-only buffers have no indentation block")))
+
+(defun selection-batch--object-indent-bounds (cursor count inner-p)
+  "Return indentation-block bounds at CURSOR for COUNT and INNER-P."
+  (unless (= count 1)
+    (user-error "Indentation blocks do not have nesting counts"))
+  (let* ((lines selection-batch--object-indent-index-cache)
+         (line-index (selection-batch--object-indent-line-at cursor))
+         (_indent (selection-batch--object-indent-reference line-index))
+         (line (aref lines line-index))
+         (previous-less (plist-get line :previous-less))
+         (next-less (plist-get line :next-less))
+         (beginning (if previous-less (1+ previous-less) 0))
+         (end (if next-less (1- next-less) (1- (length lines)))))
+    (when inner-p
+      (setq beginning (plist-get (aref lines beginning) :next-nonblank)
+            end (plist-get (aref lines end) :previous-nonblank)))
+    (cons (plist-get (aref lines beginning) :beginning)
+          (plist-get (aref lines end) :end))))
+
 (defun selection-batch--object-quote-pairs (quote cursor)
   "Return complete QUOTE pairs relevant to CURSOR.
 Quotes escaped by an odd run of backslashes do not delimit.  Syntax-table
@@ -412,13 +565,15 @@ string delimiter.  Signal when CURSOR lies in an unclosed relevant quote."
 
 (defun selection-batch--object-bounds (kind cursor count inner-p)
   "Find KIND bounds at CURSOR and COUNT nesting, applying INNER-P."
-  (if (memq kind '(word WORD number paragraph argument))
+  (if (memq kind '(word WORD number paragraph argument indent-block))
       (pcase kind
         ('number (selection-batch--object-number-bounds cursor count))
         ('paragraph
          (selection-batch--object-paragraph-bounds cursor count inner-p))
         ('argument
          (selection-batch--object-argument-bounds cursor count inner-p))
+        ('indent-block
+         (selection-batch--object-indent-bounds cursor count inner-p))
         (_
          (unless (= count 1)
            (user-error "%s objects do not have nesting counts" kind))
@@ -494,15 +649,15 @@ Validation is O(n log n) and never reorders the returned logical SelectionSet."
 INNER-P excludes delimiters, argument separators, or trailing paragraph
 separators. COUNT defaults to
 one and chooses the COUNTth containing delimiter pair from innermost outward;
-word, number, and paragraph objects only accept one.
+word, number, paragraph, and indentation-block objects only accept one.
 Without EXTEND, each object replaces its source while retaining source ID and
 direction.  With EXTEND, the source anchor is retained and its cursor moves to
 the direction-appropriate object edge.  Plural results are computed
 independently and rejected if they overlap or collide.
 
 Canonical KIND values are `word', `WORD', `number', `paragraph', `argument',
-`double-quote', `single-quote', `grave-quote', `parentheses', `brackets',
-`braces', and `angles'.  Delimiter
+`indent-block', `double-quote', `single-quote', `grave-quote', `parentheses',
+`brackets', `braces', and `angles'.  Delimiter
 matching is conservative and syntax-table based, except angle brackets use an
 explicit balanced-pair scan.  The function reads but never modifies the source
 buffer and never installs selection state."
@@ -519,6 +674,9 @@ buffer and never installs selection state."
     (let ((selection-batch--object-argument-index-cache
            (and (eq kind 'argument)
                 (selection-batch--object-argument-index)))
+          (selection-batch--object-indent-index-cache
+           (and (eq kind 'indent-block)
+                (selection-batch--object-indent-index)))
           output)
       (dolist (source (append (selection-batch-snapshot-selections snapshot) nil))
         (let ((bounds (selection-batch--object-bounds
