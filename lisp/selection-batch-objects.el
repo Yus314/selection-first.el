@@ -14,7 +14,7 @@
 (require 'selection-batch-core)
 
 (defconst selection-batch--object-kinds
-  '(word WORD number paragraph double-quote single-quote grave-quote
+  '(word WORD number paragraph argument double-quote single-quote grave-quote
     parentheses brackets braces angles)
   "Canonical kinds accepted by `selection-batch-object-select'.")
 
@@ -22,7 +22,7 @@
   "Return canonical text-object KIND, or reject it."
   (let ((canonical
          (pcase kind
-           ((or 'word 'WORD 'number 'paragraph
+           ((or 'word 'WORD 'number 'paragraph 'argument
                 'double-quote 'single-quote 'grave-quote
                 'parentheses 'brackets 'braces 'angles) kind)
            ((or 'double-quoted-string 'double-quoted 'double) 'double-quote)
@@ -34,6 +34,9 @@
            ((or 'angle 'angle-brackets) 'angles))))
     (unless canonical (user-error "Unknown text object kind: %S" kind))
     canonical))
+
+(defvar selection-batch--object-argument-index-cache nil
+  "Invocation-local immutable argument-container index.")
 
 (defun selection-batch--object-escaped-p (position)
   "Return non-nil when character at POSITION has odd backslash parity."
@@ -192,6 +195,145 @@ Whole bounds additionally include the following run of empty-line newlines."
               (setq whole-end (1+ whole-end)))
             (cons beginning whole-end)))))))
 
+(defun selection-batch--object-argument-blank-p (character)
+  "Return non-nil for portable argument-separating CHARACTER whitespace."
+  (memq character '(?\s ?\t ?\n ?\r)))
+
+(defun selection-batch--object-argument-index ()
+  "Scan the accessible snapshot text into matched argument containers.
+Commas, semicolons, and (), [], {} inside syntax-table strings or comments are
+ignored.  Mismatched or unclosed structural delimiters reject the operation."
+  (let ((closing '((?\( . ?\)) (?\[ . ?\]) (?\{ . ?\})))
+        stack containers)
+    (save-excursion
+      (goto-char (point-min))
+      (while (re-search-forward "[][(){};,]" nil t)
+        (let* ((position (1- (point)))
+               (character (char-after position))
+               (state (save-excursion (syntax-ppss position))))
+          (unless (or (nth 3 state) (nth 4 state))
+            (cond
+             ((assq character closing)
+              (push (list :opening position :open character
+                          :close (cdr (assq character closing))
+                          :separators nil)
+                    stack))
+             ((memq character '(?\) ?\] ?\}))
+              (unless (and stack
+                           (eq character (plist-get (car stack) :close)))
+                (user-error "Malformed argument container"))
+              (let ((frame (pop stack)))
+                (setq frame (plist-put frame :closing position))
+                (setq frame
+                      (plist-put frame :separators
+                                 (nreverse (plist-get frame :separators))))
+                (push frame containers)))
+             ((memq character '(?, ?\;))
+              (when stack
+                (setcar stack
+                        (plist-put
+                         (car stack) :separators
+                         (cons position
+                               (plist-get (car stack) :separators)))))))))))
+    (when stack (user-error "Malformed or unclosed argument container"))
+    (nreverse containers)))
+
+(defun selection-batch--object-argument-trim (beginning end)
+  "Trim portable whitespace from half-open BEGINNING and END."
+  (while (and (< beginning end)
+              (selection-batch--object-argument-blank-p
+               (char-after beginning)))
+    (setq beginning (1+ beginning)))
+  (while (and (< beginning end)
+              (selection-batch--object-argument-blank-p
+               (char-before end)))
+    (setq end (1- end)))
+  (cons beginning end))
+
+(defun selection-batch--object-argument-container (cursor count)
+  "Return (CONTAINER . PROBE) for COUNTth innermost match at CURSOR.
+The current character has precedence; only when it is outside every container
+does the preceding character provide the usual half-open endpoint fallback."
+  (let* ((probe cursor)
+         (matching
+          (lambda (position)
+            (cl-remove-if-not
+             (lambda (container)
+               (and (<= (plist-get container :opening) position)
+                    (<= position (plist-get container :closing))))
+             selection-batch--object-argument-index-cache)))
+         (containers (funcall matching probe)))
+    (when (and (null containers) (> probe (point-min)))
+      (setq probe (1- probe)
+            containers (funcall matching probe)))
+    (let ((ordered
+           (sort containers
+                 (lambda (left right)
+                   (< (- (plist-get left :closing)
+                         (plist-get left :opening))
+                      (- (plist-get right :closing)
+                         (plist-get right :opening)))))))
+      (let ((container (nth (1- count) ordered)))
+        (unless container
+          (user-error "No enclosing argument container at count %d" count))
+        (cons container probe)))))
+
+(defun selection-batch--object-argument-bounds (cursor count inner-p)
+  "Return argument bounds at CURSOR for enclosing-container COUNT.
+Inner bounds trim portable whitespace.  Whole bounds follow pinned Kakoune
+separator ownership: a non-last first argument owns its following separator
+and blanks, a non-last middle argument owns its following separator, and a
+non-first last argument owns its preceding separator."
+  (let* ((match (selection-batch--object-argument-container cursor count))
+         (container (car match))
+         (cursor (cdr match))
+         (opening (plist-get container :opening))
+         (closing (plist-get container :closing))
+         (separators (plist-get container :separators))
+         (edges (append (list (1+ opening)) separators (list closing)))
+         (count-arguments (1- (length edges)))
+         argument-index)
+    (cond
+     ((= cursor opening) (setq argument-index 0))
+     ((= cursor closing) (setq argument-index (1- count-arguments)))
+     ((cl-position cursor separators)
+      (setq argument-index (cl-position cursor separators)))
+     (t
+      (cl-loop for index from 0 below count-arguments
+               for beginning = (if (= index 0)
+                                   (car edges)
+                                 (1+ (nth index edges)))
+               for end = (nth (1+ index) edges)
+               when (and (<= beginning cursor) (<= cursor end))
+               do (setq argument-index index) and return nil)))
+    (unless (and argument-index (>= argument-index 0))
+      (user-error "Point is not on an argument object"))
+    (let* ((raw-beginning
+            (if (= argument-index 0)
+                (1+ opening)
+              (1+ (nth (1- argument-index) separators))))
+           (raw-end
+            (or (nth argument-index separators) closing))
+           (trimmed
+            (selection-batch--object-argument-trim raw-beginning raw-end)))
+      (when (= (car trimmed) (cdr trimmed))
+        (user-error "Empty arguments are not supported"))
+      (if inner-p
+          trimmed
+        (cond
+         ((and (= argument-index 0) (< argument-index (1- count-arguments)))
+          (let ((end (1+ raw-end)))
+            (while (and (< end closing)
+                        (selection-batch--object-argument-blank-p
+                         (char-after end)))
+              (setq end (1+ end)))
+            (cons raw-beginning end)))
+         ((< argument-index (1- count-arguments))
+          (cons raw-beginning (1+ raw-end)))
+         ((> argument-index 0)
+          (cons (nth (1- argument-index) separators) raw-end))
+         (t (cons raw-beginning raw-end)))))))
+
 (defun selection-batch--object-quote-pairs (quote cursor)
   "Return complete QUOTE pairs relevant to CURSOR.
 Quotes escaped by an odd run of backslashes do not delimit.  Syntax-table
@@ -270,11 +412,13 @@ string delimiter.  Signal when CURSOR lies in an unclosed relevant quote."
 
 (defun selection-batch--object-bounds (kind cursor count inner-p)
   "Find KIND bounds at CURSOR and COUNT nesting, applying INNER-P."
-  (if (memq kind '(word WORD number paragraph))
+  (if (memq kind '(word WORD number paragraph argument))
       (pcase kind
         ('number (selection-batch--object-number-bounds cursor count))
         ('paragraph
          (selection-batch--object-paragraph-bounds cursor count inner-p))
+        ('argument
+         (selection-batch--object-argument-bounds cursor count inner-p))
         (_
          (unless (= count 1)
            (user-error "%s objects do not have nesting counts" kind))
@@ -347,7 +491,8 @@ Validation is O(n log n) and never reorders the returned logical SelectionSet."
 (defun selection-batch-object-select
     (snapshot kind inner-p &optional count extend)
   "Purely select text object KIND for every selection in SNAPSHOT.
-INNER-P excludes delimiters or trailing paragraph separators. COUNT defaults to
+INNER-P excludes delimiters, argument separators, or trailing paragraph
+separators. COUNT defaults to
 one and chooses the COUNTth containing delimiter pair from innermost outward;
 word, number, and paragraph objects only accept one.
 Without EXTEND, each object replaces its source while retaining source ID and
@@ -355,7 +500,7 @@ direction.  With EXTEND, the source anchor is retained and its cursor moves to
 the direction-appropriate object edge.  Plural results are computed
 independently and rejected if they overlap or collide.
 
-Canonical KIND values are `word', `WORD', `number', `paragraph',
+Canonical KIND values are `word', `WORD', `number', `paragraph', `argument',
 `double-quote', `single-quote', `grave-quote', `parentheses', `brackets',
 `braces', and `angles'.  Delimiter
 matching is conservative and syntax-table based, except angle brackets use an
@@ -371,7 +516,10 @@ buffer and never installs selection state."
   (unless (memq extend '(nil t))
     (signal 'wrong-type-argument (list 'booleanp extend)))
   (with-current-buffer (selection-batch-snapshot-buffer snapshot)
-    (let (output)
+    (let ((selection-batch--object-argument-index-cache
+           (and (eq kind 'argument)
+                (selection-batch--object-argument-index)))
+          output)
       (dolist (source (append (selection-batch-snapshot-selections snapshot) nil))
         (let ((bounds (selection-batch--object-bounds
                        kind

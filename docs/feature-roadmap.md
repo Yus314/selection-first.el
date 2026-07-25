@@ -12,7 +12,7 @@ Baseline before this tranche: 474 normal ERT tests, 3 minimal smoke tests,
 |---|---|---|---|---|---|---|---|---|
 | Number | Select the standalone integer at each directed cursor | Portable v1 contract below | Implemented | 480/480 pass | Provisional | Pending | `z n` / `Z n`; extend uses `M-z n` / `M-Z n` | Pinned Kakoune changes a backward number selection to forward; strict mixed-direction parity is not established |
 | Paragraph | Select the containing paragraph | Portable v1 contract below | Implemented | 483/483 pass | Provisional | Pending | `z p` / `Z p`; extend uses `M-z p` / `M-Z p` | Pinned Kakoune normalizes backward direction and exposes inconsistent count-2 inner/whole expansion |
-| Argument | Select the containing argument | Not frozen | Planned | Not started | Provisional | Pending | `u` suffix candidate | Parser and separator ownership not probed |
+| Argument | Select the containing argument | Portable v1 contract below | Implemented | 488/488 pass | Provisional | Pending | `z u` / `Z u`; extend uses `M-z u` / `M-Z u` | Mixed-direction and syntax-table equivalence are not certified against pinned Kakoune |
 | Indentation block | Select the containing indentation block | Not frozen | Planned | Not started | Provisional | Pending | `i` suffix candidate | Tabs, blanks, and enclosing-level policy not probed |
 | Nested object | Select nested/enclosing object results | Disposition not frozen | Investigation required | Not started | Provisional | Pending | None | May be redundant with existing positive-count enclosing objects |
 
@@ -70,6 +70,33 @@ provisional because pinned Kakoune rewrites a backward source as forward, while
 selection-first preserves direction; additionally, pinned count 2 left the
 inner range unchanged but extended the whole range. No strict observable was
 ignored to force promotion.
+
+## Argument object v1
+
+- Matched `()`, `[]`, and `{}` are argument containers. Commas and semicolons
+  split only their current container; nested-container separators do not split
+  an outer argument.
+- Syntax-table strings and comments hide structural characters. Mismatched or
+  unclosed accessible structure rejects the complete operation conservatively.
+- Inner trims spaces, tabs, newlines, and carriage returns. Empty arguments are
+  rejected rather than represented as ambiguous empty selections.
+- Whole ownership follows pinned Kakoune: first owns the following separator
+  plus following blanks, middle owns the following separator, and last owns the
+  preceding separator. A sole argument owns no separator.
+- Opening and closing delimiters choose first and last; a separator chooses the
+  preceding argument. Current-character semantics precede the standard
+  half-open previous-character fallback.
+- Positive count chooses enclosing containers from innermost outward. The index
+  is built once per invocation, then every result is validated together while
+  preserving IDs, logical order, direction, and primary.
+
+Suffix `u` matches pinned Kakoune and was free in the closed grammar. Disposable
+probes on `f( aa,  bb, cc )` returned raw Kakoune descriptors `1.4,1.5`,
+`1.9,1.10`, and `1.13,1.14` for inner, and `1.3,1.8`, `1.7,1.11`, and
+`1.11,1.15` for whole. These match the portable v1 singleton bytes in two
+events. The inventory remains provisional: direction preservation and
+syntax-table comment/string behavior have not yet passed a strict shared
+observable fixture on both runners.
 
 ## Input-method committed-text spike
 

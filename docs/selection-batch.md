@@ -267,6 +267,32 @@ normalizes a backward source to a forward result, and count behavior differs
 between inner and whole probes. The strict command-golf requirement therefore
 remains provisional rather than weakening direction or count observables.
 
+## Argument object
+
+Portable v1 indexes matched `()`, `[]`, and `{}` containers once per immutable
+snapshot transform. Commas and semicolons split only the current container;
+structural characters inside syntax-table strings or comments are ignored.
+Mismatched or unclosed structure anywhere in the accessible narrowing, and empty
+arguments, fail the complete plural operation before installation.
+
+Inner `z u` trims spaces, tabs, newlines, and carriage returns from the selected
+argument. Whole `Z u` follows pinned Kakoune separator ownership: a non-last
+first argument owns its following separator and following whitespace; a
+non-last middle argument owns its following separator; and a non-first last
+argument owns its preceding separator. A sole argument owns no separator.
+Opening delimiters choose the first argument, closing delimiters choose the
+last, and a separator itself chooses the preceding argument. The current
+character has precedence; only a cursor outside every container uses the
+preceding character as a half-open endpoint fallback.
+
+Positive count selects the containing argument container from innermost
+outward. Results preserve source IDs, logical order, direction, and primary;
+duplicate or overlapping results reject atomically. The frontend suffix is `u`,
+so inner/whole/extend remain two-event commands under the existing four object
+prefixes. Pinned singleton probes match inner and whole selected bytes, but
+strict certification remains provisional pending adversarial mixed-direction
+and syntax-table-equivalence fixtures.
+
 ## Tests
 
 Run the source gates with:

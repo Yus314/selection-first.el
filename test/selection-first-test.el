@@ -4161,5 +4161,61 @@
       (should (equal before (selection-first-test--selection-state)))
       (should (equal recipe selection-first--last-object-recipe)))))
 
+(ert-deftest selection-first-argument-object-all-prefixes-use-real-command-loop ()
+  (dolist (case '(("z u" (0 7 9) t nil)
+                  ("Z u" (0 6 10) nil nil)
+                  ("M-z u" (0 8 9) t t)
+                  ("M-Z u" (0 8 10) nil t)))
+    (selection-first-test--with-buffer "f(aa, bb, cc)"
+      (selection-first-test--select 8 8)
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (execute-kbd-macro (kbd (car case))))
+      (should (equal (list (cadr case)) (selection-first-test--triples)))
+      (should
+       (equal (vector 'selection-first-object 'argument
+                      (nth 2 case) (nth 3 case) 1)
+              selection-first--last-object-recipe)))))
+
+(ert-deftest selection-first-argument-object-plural-history-repeat-and-failure-contract ()
+  (selection-first-test--with-buffer "f(a, bb) g(cc, d)"
+    (selection-first-install-ranges '((a 3 3) (b 17 16)) 'b)
+    (let ((text (buffer-string)) (undo buffer-undo-list))
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (execute-kbd-macro (kbd "z u")))
+      (should (equal '((a 3 4) (b 17 16))
+                     (selection-first-test--triples)))
+      (should (eq 'b (selection-batch-snapshot-primary-id
+                      (selection-first-current-snapshot))))
+      (should (equal text (buffer-string)))
+      (should (eq undo buffer-undo-list))
+      (selection-first-selection-undo)
+      (should (equal '((a 3 3) (b 17 16))
+                     (selection-first-test--triples)))
+      (selection-first-selection-redo)
+      (should (equal '((a 3 4) (b 17 16))
+                     (selection-first-test--triples))))
+    (selection-first-install-ranges '((next 13 13)) 'next)
+    (selection-first-repeat-object)
+    (should (equal '((0 12 14)) (selection-first-test--triples)))
+    (let ((before (selection-first-test--selection-state))
+          (history (copy-tree selection-first--selection-history))
+          (redo (copy-tree selection-first--selection-redo))
+          (recipe (copy-sequence selection-first--last-object-recipe))
+          (undo buffer-undo-list)
+          (text (buffer-string)))
+      (selection-first-install-ranges '((bad 10 10)) 'bad)
+      (setq before (selection-first-test--selection-state)
+            history (copy-tree selection-first--selection-history)
+            redo (copy-tree selection-first--selection-redo))
+      (should-error (selection-first-repeat-object) :type 'user-error)
+      (should (equal before (selection-first-test--selection-state)))
+      (should (equal history selection-first--selection-history))
+      (should (equal redo selection-first--selection-redo))
+      (should (equal recipe selection-first--last-object-recipe))
+      (should (equal text (buffer-string)))
+      (should (eq undo buffer-undo-list)))))
+
 (provide 'selection-first-test)
 ;;; selection-first-test.el ends here

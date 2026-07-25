@@ -204,6 +204,86 @@
     (should-error (selection-batch-object-select snapshot 'paragraph t 2)
                   :type 'user-error)))
 
+(ert-deftest selection-batch-object-argument-freezes-inner-whole-and-boundaries ()
+  (let ((text "f( aa,  bb,\n cc )"))
+    ;; First, middle, and last inner arguments trim spaces/newlines.
+    (dolist (case '((4 4 6) (10 9 11) (15 14 16)))
+      (selection-batch-objects-test--with
+          text `((id ,(car case) ,(car case))) 'id
+        (should
+         (equal `((id ,(nth 1 case) ,(nth 2 case)))
+                (selection-batch-objects-test--ranges
+                 (selection-batch-object-select snapshot 'argument t))))))
+    ;; Whole follows pinned Kakoune ownership: first owns following separator
+    ;; and blanks, middle owns its following separator, last owns preceding one.
+    (dolist (case '((4 3 9) (10 7 12) (15 11 17)))
+      (selection-batch-objects-test--with
+          text `((id ,(car case) ,(car case))) 'id
+        (should
+         (equal `((id ,(nth 1 case) ,(nth 2 case)))
+                (selection-batch-objects-test--ranges
+                 (selection-batch-object-select snapshot 'argument nil))))))
+    ;; Opening chooses first, a separator chooses the preceding argument,
+    ;; following whitespace chooses the next, and closing/its half-open end
+    ;; choose the last argument.
+    (dolist (case '((2 4 6) (6 4 6) (7 9 11) (11 9 11)
+                    (17 14 16) (18 14 16)))
+      (selection-batch-objects-test--with
+          text `((id ,(car case) ,(car case))) 'id
+        (should
+         (equal `((id ,(nth 1 case) ,(nth 2 case)))
+                (selection-batch-objects-test--ranges
+                 (selection-batch-object-select snapshot 'argument t))))))))
+
+(ert-deftest selection-batch-object-argument-nesting-count-and-syntax-awareness ()
+  (let ((text "outer(a, inner([x, y], {z; q}), c)"))
+    ;; The innermost argument at count one and the containing outer argument at
+    ;; count two work uniformly across (), [], {}, commas, and semicolons.
+    (selection-batch-objects-test--with text '((id 20 20)) 'id
+      (should (equal '((id 20 21))
+                     (selection-batch-objects-test--ranges
+                      (selection-batch-object-select snapshot 'argument t 1))))
+      (should (equal '((id 16 22))
+                     (selection-batch-objects-test--ranges
+                      (selection-batch-object-select snapshot 'argument t 2))))
+      (should (equal '((id 10 31))
+                     (selection-batch-objects-test--ranges
+                      (selection-batch-object-select snapshot 'argument t 3))))))
+  (selection-batch-objects-test--with
+      "f(\"a,b\", x /* ; [ ] */, y)" '((id 5 5) (other 17 17)) 'other
+    (c-mode)
+    (setq snapshot (selection-batch-objects-test--snapshot
+                    (current-buffer) '((id 5 5) (other 17 17)) 'other))
+    (should
+     (equal '((id 3 8) (other 10 23))
+            (selection-batch-objects-test--ranges
+             (selection-batch-object-select snapshot 'argument t))))))
+
+(ert-deftest selection-batch-object-argument-rejects-empty-malformed-and-collisions ()
+  (dolist (case '(("f()" 2) ("f(,x)" 2) ("f(x,,y)" 5)
+                  ("f(x,)" 5) ("f(x" 3) ("f([x}, y)" 4)))
+    (selection-batch-objects-test--with
+        (car case) `((id ,(cadr case) ,(cadr case))) 'id
+      (should-error (selection-batch-object-select snapshot 'argument t)
+                    :type 'user-error)))
+  (selection-batch-objects-test--with
+      "f(a, b)" '((a 3 3) (b 4 4)) 'b
+    (let ((text (buffer-string)) (undo buffer-undo-list))
+      (should-error (selection-batch-object-select snapshot 'argument t)
+                    :type 'user-error)
+      (should (equal text (buffer-string)))
+      (should (eq undo buffer-undo-list))))
+  (selection-batch-objects-test--with "f(a, b)" '((id 3 3)) 'id
+    (let ((owner (current-buffer)))
+      (with-temp-buffer
+        (insert "f(wrong)")
+        (let ((result (selection-batch-object-select snapshot 'argument nil)))
+          (should (eq owner (selection-batch-snapshot-buffer result)))
+          (should (= 7 (selection-batch-snapshot-generation result))))))
+    (narrow-to-region 2 (point-max))
+    (should-error (selection-batch-object-select snapshot 'argument t)
+                  :type 'user-error)))
+
 (ert-deftest selection-batch-object-quotes-handle-odd-even-backslash-parity ()
   ;; The first interior quote has one backslash and is escaped.
   (selection-batch-objects-test--with "\"a \\\" b\" tail" '((id 7 7)) 'id
