@@ -14,7 +14,7 @@
 (require 'selection-batch-core)
 
 (defconst selection-batch--object-kinds
-  '(word WORD double-quote single-quote grave-quote
+  '(word WORD number double-quote single-quote grave-quote
     parentheses brackets braces angles)
   "Canonical kinds accepted by `selection-batch-object-select'.")
 
@@ -22,7 +22,7 @@
   "Return canonical text-object KIND, or reject it."
   (let ((canonical
          (pcase kind
-           ((or 'word 'WORD 'double-quote 'single-quote 'grave-quote
+           ((or 'word 'WORD 'number 'double-quote 'single-quote 'grave-quote
                 'parentheses 'brackets 'braces 'angles) kind)
            ((or 'double-quoted-string 'double-quoted 'double) 'double-quote)
            ((or 'single-quoted-string 'single-quoted 'single) 'single-quote)
@@ -81,6 +81,53 @@ This makes a half-open selection ending at an object behave like point in it."
           (goto-char probe)
           (skip-syntax-forward "w_" (point-max))
           (cons beginning (point)))))))
+
+(defun selection-batch--object-number-continuation-p (character)
+  "Return non-nil when CHARACTER makes an adjacent v1 integer non-standalone."
+  (and character
+       (or (and (<= ?0 character) (<= character ?9))
+           (and (<= ?A character) (<= character ?Z))
+           (and (<= ?a character) (<= character ?z))
+           (memq character '(?_ ?. ?+ ?- 39 44)))))
+
+(defun selection-batch--object-number-boundary-p (position)
+  "Return non-nil when POSITION does not continue a v1 integer token."
+  (or (< position (point-min)) (>= position (point-max))
+      (not (selection-batch--object-number-continuation-p
+            (char-after position)))))
+
+(defun selection-batch--object-number-bounds (cursor count)
+  "Return standalone signed-integer bounds around CURSOR for v1 COUNT."
+  (unless (= count 1)
+    (user-error "Number objects do not have nesting counts"))
+  (let* ((digit-p (lambda (position)
+                    (let ((character (char-after position)))
+                      (and character (<= ?0 character) (<= character ?9)))))
+         (inside-p (lambda (position)
+                     (or (funcall digit-p position)
+                         (and (eq (char-after position) ?-)
+                              (funcall digit-p (1+ position))))))
+         (probe (selection-batch--object-probe cursor inside-p)))
+    (unless probe (user-error "Point is not on a number object"))
+    (let ((beginning probe) end)
+      (while (and (> beginning (point-min))
+                  (funcall digit-p (1- beginning)))
+        (setq beginning (1- beginning)))
+      (when (and (> beginning (point-min))
+                 (eq (char-before beginning) ?-))
+        (setq beginning (1- beginning)))
+      (setq end (if (eq (char-after beginning) ?-)
+                    (1+ beginning)
+                  beginning))
+      (while (and (< end (point-max)) (funcall digit-p end))
+        (setq end (1+ end)))
+      (unless (and (> end beginning)
+                   (not (and (= end (1+ beginning))
+                             (eq (char-after beginning) ?-)))
+                   (selection-batch--object-number-boundary-p (1- beginning))
+                   (selection-batch--object-number-boundary-p end))
+        (user-error "Point is not on a number object"))
+      (cons beginning end))))
 
 (defun selection-batch--object-quote-pairs (quote cursor)
   "Return complete QUOTE pairs relevant to CURSOR.
@@ -160,8 +207,9 @@ string delimiter.  Signal when CURSOR lies in an unclosed relevant quote."
 
 (defun selection-batch--object-bounds (kind cursor count inner-p)
   "Find KIND bounds at CURSOR and COUNT nesting, applying INNER-P."
-  (if (memq kind '(word WORD))
-      (progn
+  (if (memq kind '(word WORD number))
+      (if (eq kind 'number)
+          (selection-batch--object-number-bounds cursor count)
         (unless (= count 1)
           (user-error "%s objects do not have nesting counts" kind))
         (selection-batch--object-word-bounds cursor (eq kind 'WORD)))
@@ -207,7 +255,8 @@ string delimiter.  Signal when CURSOR lies in an unclosed relevant quote."
     (selection-batch-snapshot-with-selections
      snapshot (selection-batch-snapshot-selections candidate))))
 
-(defun selection-batch-object-select (snapshot kind inner-p &optional count extend)
+(defun selection-batch-object-select
+    (snapshot kind inner-p &optional count extend)
   "Purely select text object KIND for every selection in SNAPSHOT.
 INNER-P excludes delimiters.  COUNT defaults to one and chooses the COUNTth
 containing delimiter pair from innermost outward; words only accept one.
@@ -216,8 +265,9 @@ direction.  With EXTEND, the source anchor is retained and its cursor moves to
 the direction-appropriate object edge.  Plural results are computed
 independently and rejected if they overlap or collide.
 
-Canonical KIND values are `word', `WORD', `double-quote', `single-quote',
-`grave-quote', `parentheses', `brackets', `braces', and `angles'.  Delimiter
+Canonical KIND values are `word', `WORD', `number', `double-quote',
+`single-quote', `grave-quote', `parentheses', `brackets', `braces', and
+`angles'.  Delimiter
 matching is conservative and syntax-table based, except angle brackets use an
 explicit balanced-pair scan.  The function reads but never modifies the source
 buffer and never installs selection state."

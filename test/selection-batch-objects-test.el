@@ -57,6 +57,73 @@
                    (selection-batch-objects-test--ranges
                     (selection-batch-object-select snapshot 'WORD nil))))))
 
+(ert-deftest selection-batch-object-number-selects-standalone-signed-integer ()
+  (selection-batch-objects-test--with "value = -120;" '((id 11 11)) 'id
+    (should (equal '((id 9 13))
+                   (selection-batch-objects-test--ranges
+                    (selection-batch-object-select snapshot 'number t))))))
+
+(ert-deftest selection-batch-object-number-v1-boundaries-and-identical-inner-whole ()
+  (dolist (cursor '(1 2 3 4))
+    (selection-batch-objects-test--with "123;" `((id ,cursor ,cursor)) 'id
+      (should (equal '((id 1 4))
+                     (selection-batch-objects-test--ranges
+                      (selection-batch-object-select snapshot 'number t))))
+      (should (equal '((id 1 4))
+                     (selection-batch-objects-test--ranges
+                      (selection-batch-object-select snapshot 'number nil))))))
+  (dolist (text '("+12" "12.3" "1e3" "0x12" "x12" "12x" "--12" "１２"))
+    (selection-batch-objects-test--with text '((id 2 2)) 'id
+      (should-error (selection-batch-object-select snapshot 'number t)
+                    :type 'user-error)))
+  ;; Every numeric fragment and its half-open endpoint must reject rather than
+  ;; turning an unsupported numeric form into a partial number object.
+  (dolist (case '(("1e3" 1 3 4)
+                  ("0x12" 1 3 4 5)
+                  ("1'000" 1 3 4 5 6)
+                  ("1,000" 1 3 4 5 6)))
+    (let ((text (car case)))
+      (dolist (cursor (cdr case))
+        (selection-batch-objects-test--with text `((id ,cursor ,cursor)) 'id
+          (should-error (selection-batch-object-select snapshot 'number t)
+                        :type 'user-error)))))
+  ;; Identifier adjacency is an ASCII lexical contract, not a mode-dependent
+  ;; consequence of the owner buffer's current syntax table.
+  (selection-batch-objects-test--with "x12" '((id 2 2)) 'id
+    (modify-syntax-entry ?x ".")
+    (should-error (selection-batch-object-select snapshot 'number t)
+                  :type 'user-error)))
+
+(ert-deftest selection-batch-object-number-plural-preserves-logical-state ()
+  (selection-batch-objects-test--with
+      "-12 and 34" '((second 11 9) (first 2 2)) 'second
+    (let ((result (selection-batch-object-select snapshot 'number nil)))
+      (should (equal '((second 11 9) (first 1 4))
+                     (selection-batch-objects-test--ranges result)))
+      (should (eq 'second (selection-batch-snapshot-primary-id result))))))
+
+(ert-deftest selection-batch-object-number-failures-are-atomic-and-context-owned ()
+  (selection-batch-objects-test--with "12 12" '((a 2 2) (b 2 2)) 'b
+    (let ((text (buffer-string)) (undo buffer-undo-list))
+      (should-error (selection-batch-object-select snapshot 'number t)
+                    :type 'user-error)
+      (should (equal text (buffer-string)))
+      (should (eq undo buffer-undo-list))))
+  (selection-batch-objects-test--with "12" '((id 1 1)) 'id
+    (should-error (selection-batch-object-select snapshot 'number t 2)
+                  :type 'user-error)
+    (insert "x")
+    (should-error (selection-batch-object-select snapshot 'number t)
+                  :type 'user-error))
+  (selection-batch-objects-test--with "xx 12 yy" '((id 4 4)) 'id
+    (let ((owner (current-buffer)))
+      (with-temp-buffer
+        (insert "not a number")
+        (let ((result (selection-batch-object-select snapshot 'number t)))
+          (should (eq owner (selection-batch-snapshot-buffer result)))
+          (should (equal '((id 4 6))
+                         (selection-batch-objects-test--ranges result))))))))
+
 (ert-deftest selection-batch-object-quotes-handle-odd-even-backslash-parity ()
   ;; The first interior quote has one backslash and is escaped.
   (selection-batch-objects-test--with "\"a \\\" b\" tail" '((id 7 7)) 'id

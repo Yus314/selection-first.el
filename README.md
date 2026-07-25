@@ -82,9 +82,11 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 
 Positive counts use Emacs's existing argument entry before the owned command,
 for example `M-1 M-0 n` (tenth next character) or `M-2 f x` (second following
-`x`). Object suffixes are `w`, `W`, `"`, `'`, `` ` ``, `(`, `[`, `{`, and `<`;
+`x`). Object suffixes are `w`, `W`, `n`, `"`, `'`, `` ` ``, `(`, `[`, `{`, and `<`;
 positive counts choose enclosing delimiter nesting from innermost outward (word
-objects accept only one). Other command families do not silently acquire count
+and number objects accept only one). Number inner/whole both select a
+standalone optional-minus ASCII integer; unsupported numeric forms fail rather
+than selecting a partial token. Other command families do not silently acquire count
 semantics. Zero, negative,
 and malformed counts are rejected. The argument digits are not new modal
 bindings, and no existing binding was reassigned.
@@ -132,6 +134,10 @@ buffer and session state back atomically. External hook side effects are outside
 that rollback boundary.
 
 See [`docs/selection-batch.md`](docs/selection-batch.md) for the detailed model and limitations.
+Feature implementation, comparator, and human-admission status are tracked
+separately in [`docs/feature-roadmap.md`](docs/feature-roadmap.md). The number
+object tranche is implemented; command-golf certification remains provisional
+because pinned Kakoune does not preserve backward direction for this object.
 
 ## Development
 

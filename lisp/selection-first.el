@@ -2257,7 +2257,7 @@ invoke or replay `self-insert-command'."
 (defalias 'selection-first-undefined-printable #'selection-first-undefined-key)
 
 (defconst selection-first--object-suffixes
-  '(("w" word "word") ("W" WORD "WORD")
+  '(("w" word "word") ("W" WORD "WORD") ("n" number "number")
     ("\"" double-quote "double quotes") ("'" single-quote "single quotes")
     ("`" grave-quote "grave quotes") ("(" parentheses "parentheses")
     ("[" brackets "brackets") ("{" braces "braces") ("<" angles "angles"))

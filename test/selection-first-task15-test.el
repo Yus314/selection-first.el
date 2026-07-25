@@ -43,8 +43,8 @@
 
 (ert-deftest selection-first-object-key-inventory-is-closed-unique-and-unshadowed ()
   (should (= 4 (length selection-first--object-prefixes)))
-  (should (= 9 (length selection-first--object-suffixes)))
-  (should (= 36 (length selection-first--object-grammar)))
+  (should (= 10 (length selection-first--object-suffixes)))
+  (should (= 40 (length selection-first--object-grammar)))
   (let ((keys (mapcar #'car selection-first--grammar)))
     (should (= (length keys) (length (delete-dups (copy-sequence keys))))))
   (dolist (prefix '("z" "Z" "M-z" "M-Z"))
@@ -62,6 +62,7 @@
 
 (ert-deftest selection-first-object-every-prefix-and-suffix-executes-real-macro ()
   (let ((cases '(("w" "foo" 2 "foo") ("W" "α+β" 2 "α+β")
+                 ("n" "-12" 2 "-12")
                  ("\"" "\"x\"" 2 "x") ("'" "'x'" 2 "x")
                  ("`" "`x`" 2 "x") ("(" "(x)" 2 "x")
                  ("[" "[x]" 2 "x") ("{" "{x}" 2 "x")

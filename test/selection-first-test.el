@@ -4088,5 +4088,49 @@
         (should-not (eq hostile
                         (selection-batch--live-selection-cursor-marker live)))))))
 
+(ert-deftest selection-first-number-object-dispatches-through-real-command-loop ()
+  (selection-first-test--with-buffer "x = -120; y = 7"
+    (selection-first-test--select 6 6)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "z n")))
+    (should (equal '((0 5 9)) (selection-first-test--triples)))
+    (should (equal [selection-first-object number t nil 1]
+                   selection-first--last-object-recipe))))
+
+(ert-deftest selection-first-number-object-plural-history-repeat-and-failure-contract ()
+  (selection-first-test--with-buffer "a=-12 b=34 c=56"
+    (selection-first-install-ranges '((a 4 4) (b 10 9)) 'b)
+    (let ((text (buffer-string)) (undo buffer-undo-list))
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (execute-kbd-macro (kbd "Z n")))
+      (should (equal '((a 3 6) (b 11 9))
+                     (selection-first-test--triples)))
+      (should (eq 'b (selection-batch-snapshot-primary-id
+                      (selection-first-current-snapshot))))
+      (should (equal text (buffer-string)))
+      (should (eq undo buffer-undo-list))
+      (selection-first-selection-undo)
+      (should (equal '((a 4 4) (b 10 9))
+                     (selection-first-test--triples)))
+      (selection-first-selection-redo)
+      (should (equal '((a 3 6) (b 11 9))
+                     (selection-first-test--triples))))
+    (selection-first-install-ranges '((next 14 14)) 'next)
+    (selection-first-repeat-object)
+    (should (equal '((0 14 16)) (selection-first-test--triples)))
+    (let ((before (selection-first-test--selection-state))
+          (recipe (copy-sequence selection-first--last-object-recipe)))
+      (selection-first-install-ranges '((bad 12 12)) 'bad)
+      (setq before (selection-first-test--selection-state))
+      (should-error (selection-first-repeat-object) :type 'user-error)
+      (should (equal before (selection-first-test--selection-state)))
+      (should (equal recipe selection-first--last-object-recipe)))
+    (let ((before (selection-first-test--selection-state)))
+      (should-error (selection-first-select-object 'number t nil 2)
+                    :type 'user-error)
+      (should (equal before (selection-first-test--selection-state))))))
+
 (provide 'selection-first-test)
 ;;; selection-first-test.el ends here

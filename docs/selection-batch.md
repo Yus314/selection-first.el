@@ -224,6 +224,25 @@ multiple windows, and rejection in Dired/Magit/Org agenda. Record only intent,
 selection-count class, result, latency class, fallback, and missing adapter; do
 not retain buffer contents.
 
+## Number object
+
+The `number` object is a pure snapshot-to-snapshot transform. Portable v1
+recognizes only a standalone optional ASCII minus followed by ASCII digits.
+Inner and whole bounds are intentionally identical. Decimal, exponent, radix,
+plus-sign, apostrophe/comma separator, non-ASCII-digit, and ASCII
+identifier-adjacent forms are rejected instead of partially selected. This
+lexical boundary is mode-independent rather than inherited from a major mode's
+syntax table. The directed cursor may be inside the
+token or at its half-open end, and only count 1 is valid.
+
+Bounds are read in the snapshot owner buffer after tick and narrowing
+validation. Candidate results retain every source ID, logical vector position,
+direction, and primary ID. Duplicate and overlapping outputs are rejected
+before installation. Consequently number selection changes no source text,
+register, kill ring, or text undo state; frontend selection history and
+position-free object repeat use the same transactional machinery as every
+other built-in object.
+
 ## Tests
 
 Run the source gates with:
