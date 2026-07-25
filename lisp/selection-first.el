@@ -1589,17 +1589,23 @@ set still owns the buffer unchanged."
   (selection-first--call-batch-command
    (lambda () (selection-batch-insert-after string)) t t))
 
+(defun selection-first--normalized-insertion-point (selection insert-p)
+  "Return the spatial insertion boundary for SELECTION.
+When INSERT-P is non-nil return the normalized beginning; otherwise return the
+normalized half-open end.  Empty selections retain their caret position."
+  (if insert-p
+      (selection-batch-selection-beginning selection)
+    (selection-batch-selection-end selection)))
+
 (defun selection-first--typing-span (selection kind intents count)
   "Return (RANGE REPLACEMENT) for SELECTION after typed INTENTS COUNT times."
   (let* ((base-beginning (selection-batch-selection-beginning selection))
          (base-end (selection-batch-selection-end selection))
          (target (pcase kind
                    ('insert
-                    (selection-batch-selection-directed-insertion-point
-                     selection nil))
+                    (selection-first--normalized-insertion-point selection t))
                    ('append
-                    (selection-batch-selection-directed-insertion-point
-                     selection t))
+                    (selection-first--normalized-insertion-point selection nil))
                    ('change base-beginning)
                    (_ (user-error "Unsupported typing recipe kind: %S" kind))))
          (left (if (eq kind 'change) base-beginning target))
@@ -1908,16 +1914,15 @@ set still owns the buffer unchanged."
       after)))
 
 (defun selection-first--batch-endpoint-transform (snapshot insert-p)
-  "Return SNAPSHOT as unique carets before or after directed cursor characters.
-When INSERT-P is non-nil use the boundary before each character, otherwise use
-the boundary after it.  Empty selections retain their raw caret positions."
+  "Return SNAPSHOT as unique carets before or after normalized selections.
+When INSERT-P is non-nil use each normalized beginning, otherwise use each
+normalized half-open end.  Empty selections retain their raw caret positions."
   (let ((seen (make-hash-table :test #'eql)))
     (selection-first--map-selections
      snapshot
      (lambda (selection)
        (let ((position
-              (selection-batch-selection-directed-insertion-point
-               selection (not insert-p))))
+              (selection-first--normalized-insertion-point selection insert-p)))
          (when (gethash position seen)
            (user-error "Batch insertion carets share position %d" position))
          (puthash position t seen)
@@ -1926,7 +1931,7 @@ the boundary after it.  Empty selections retain their raw caret positions."
           :anchor position :cursor position))))))
 
 (defun selection-first--enter-insert (insert-p)
-  "Enter insertion before or after each directed cursor character.
+  "Enter insertion before or after each normalized selection.
 INSERT-P non-nil means before; nil means after.  Empty selections keep their
 raw caret position."
   (let* ((snapshot (selection-first-current-snapshot))
@@ -1952,8 +1957,8 @@ raw caret position."
                 (setq episode selection-first--typing-episode)
                 (when owned-session-p (selection-batch-collapse))
                 (goto-char
-                 (selection-batch-selection-directed-insertion-point
-                  selection (not insert-p)))
+                 (selection-first--normalized-insertion-point
+                  selection insert-p))
                 (deactivate-mark)
                 (selection-first--clear-selection-history)
                 (selection-first--set-state 'insert))
@@ -1989,12 +1994,12 @@ raw caret position."
            (signal (car err) (cdr err))))))))
 
 (defun selection-first-insert ()
-  "Enter native singleton or plural transactional insertion at cursors."
+  "Enter insertion before normalized selections, preserving empty carets."
   (interactive)
   (selection-first--enter-insert t))
 
 (defun selection-first-append ()
-  "Enter native singleton or plural transactional insertion at anchors."
+  "Enter insertion after normalized selections, preserving empty carets."
   (interactive)
   (selection-first--enter-insert nil))
 
@@ -2420,8 +2425,8 @@ post-install publication hook fails."
     ("SPC u" selection-first-selection-undo "History" "Undo selection-only transformation")
     ("SPC U" selection-first-selection-redo "History" "Redo selection-only transformation")
     ("SPC q" selection-first-collapse "Gather" "Collapse to primary selection")
-    ("i" selection-first-insert "Insert" "Insert at directed cursor endpoints")
-    ("a" selection-first-append "Insert" "Insert at anchor endpoints")
+    ("i" selection-first-insert "Insert" "Insert before normalized selections")
+    ("a" selection-first-append "Insert" "Insert after normalized selections")
     ("I" selection-first-insert-before-all "Insert" "Insert fixed text before selections")
     ("A" selection-first-insert-after-all "Insert" "Insert fixed text after selections")
     ("." selection-first-repeat "Operate" "Repeat last semantic selection recipe")

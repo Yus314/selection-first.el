@@ -418,7 +418,7 @@
               (registers strict) (undo strict)))
            (selection-first-command-golf--task6-case
             "repeat-insert" 'C
-            "Insert X before the directed character, then repeat that typed insertion"
+            "Insert X before the normalized selection, then repeat that typed insertion"
             "ab\n" '(:ranges ((source 2 1)) :primary source :mode normal)
             '(:buffer "XXab\n" :selections ((3 3)) :selected-texts ("")
               :direction (forward) :primary-index 0 :mode normal
@@ -437,7 +437,7 @@
               (undo ignored :reason "One Emacs undo removes only the repeated insertion, while pinned Kakoune groups the initial insertion and repeat into one undo; ERT proves the two-step Emacs contract")))
            (selection-first-command-golf--task6-case
             "repeat-append" 'C
-            "Append X after the directed character, then repeat that typed append"
+            "Append X after the normalized selection, then repeat that typed append"
             "ab\n" '(:ranges ((source 2 1)) :primary source :mode normal)
             '(:buffer "aXXb\n" :selections ((4 4)) :selected-texts ("")
               :direction (forward) :primary-index 0 :mode normal

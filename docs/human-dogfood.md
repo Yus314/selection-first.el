@@ -34,7 +34,7 @@ performed.  Closing this Emacs discards the fixture buffer.
 Evaluate only questions that automated tests cannot settle:
 
 1. Do primary and secondary cursors look like equal members of one SelectionSet?
-2. Does the visible directed endpoint make `i`, `a`, and `;` predictable?
+2. Do normalized before/after boundaries make `i`, `a`, and `;` predictable?
 3. Does one typing episode feel like one undo action?
 4. Are TAB, wide glyph, RTL, EOL, EOF, scrolling, and window transitions visually
    trustworthy?
@@ -46,15 +46,16 @@ This round also qualifies ordered primary cycling and its native cursor handoff.
 The launched Emacs displays the same checklist in a right-side guide window.
 The disposable left buffer starts with three mixed-direction selections.
 
-### A. Directed endpoints
+### A. Normalized before/after insertion
 
 1. Confirm three equally solid box cursors: one primary and two secondary.
 2. Confirm the reverse `beta` selection has its cursor on the left endpoint.
-3. Press `i`, type `X`, then Escape.  `X` should appear at each visible cursor.
+3. Press `i`, type `X`, then Escape.  `X` should appear before all selections.
 4. Run `M-x selection-first-human-dogfood-reset-directed`.
-5. Press `a`, type `Y`, then Escape.  `Y` should appear at each anchor.
-6. Reset, press `;`, and confirm the endpoints visibly swap.  `i` must follow the
-   new visible endpoints.
+5. Press `a`, type `Y`, then Escape.  `Y` should appear after all selections.
+6. Reset, note the insertion locations, then press `;`.  The visual anchor/cursor
+   direction should swap, but repeating `i X` or `a Y` should use the same spatial
+   insertion locations as before the reversal.
 7. Reset, note `Sel N:1/3`, then press `]` and `[`. The primary box should cycle
    forward/backward (wrapping at the ends), the old primary should remain as an
    extra cursor, and the lighter should change to `Sel N:2/3` then `Sel N:1/3`.
@@ -91,7 +92,7 @@ Screenshot, if visual:
 A useful pass result is also evidence.  For example:
 
 ```text
-PASS: directed i/a/; felt predictable; c/i/a each reverted with one u;
+PASS: normalized i/a and direction-only ; felt predictable; c/i/a each reverted with one u;
 TAB/CJK/RTL/EOL/EOF and leave/return showed no distracting mismatch.
 ```
 

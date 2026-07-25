@@ -75,7 +75,7 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `.` | repeat the last committed typed/fixed semantic recipe against the current selection set |
 | `SPC u` / `SPC U` | selection-only undo / redo |
 | `u` | one whole-buffer undo unit, then collapse |
-| `i` / `a` | native singleton insert, or transactional plural insertion at every directed cursor / anchor endpoint |
+| `i` / `a` | native singleton insert, or transactional plural insertion before / after every normalized selection |
 | `q` | collapse to the primary native region |
 | `:` / `M-x` | execute one native key sequence / command |
 | `?` | display the canonical grammar |
@@ -118,8 +118,10 @@ foreign handoff use the same abort publication rule as `C-g`. Internally, every 
 plural intent remains its own validated, independently rollback-safe plan.
 Undo size limits are lifted buffer-locally only for the live episode and restored
 at exit, trading bounded episode-duration memory growth for exact one-step undo.
-Reversing selections with `;` swaps their anchor and cursor, and therefore swaps
-the insertion positions targeted by `i` and `a`.
+`i` inserts before each normalized selection and `a` inserts after it (the
+half-open end is already the boundary after the selection). Reversing selections
+with `;` swaps their anchor and cursor without changing either insertion position;
+mixed-direction sets therefore retain the same spatial before/after semantics.
 Rotating the primary with `]` or `[` preserves the ordered selection vector and
 only changes which member projects to native point/mark. The prior primary is
 then rendered as a secondary native extra cursor.
@@ -160,7 +162,7 @@ The benchmark gates are regression guards, not cross-machine latency promises.
 The pure-transform threshold uses process CPU time so concurrent Nix checks do
 not consume its budget; editor-facing operations retain wall-clock timing.  Each
 JSON result records its `clock` explicitly.
-For an isolated subjective check of native cursors, directed endpoints, and
+For an isolated subjective check of native cursors, normalized insertion boundaries, and
 one-undo typing, see [`docs/human-dogfood.md`](docs/human-dogfood.md).
 
 ## Repository layout

@@ -43,15 +43,15 @@
                   (selection-batch-snapshot-selection-create
                    :id 'x :anchor anchor :cursor cursor)))))))
 
-(ert-deftest selection-first-insert-and-append-use-directed-cursor-character ()
+(ert-deftest selection-first-insert-and-append-use-normalized-selection-boundaries ()
   (dolist (case '(("ab" 1 2 "i X <escape>" "Xab")
                   ("ab" 1 2 "a X <escape>" "aXb")
                   ("ab" 2 1 "i X <escape>" "Xab")
                   ("ab" 2 1 "a X <escape>" "aXb")
-                  ("abcd" 1 4 "i X <escape>" "abXcd")
+                  ("abcd" 1 4 "i X <escape>" "Xabcd")
                   ("abcd" 1 4 "a X <escape>" "abcXd")
                   ("abcd" 4 1 "i X <escape>" "Xabcd")
-                  ("abcd" 4 1 "a X <escape>" "aXbcd")))
+                  ("abcd" 4 1 "a X <escape>" "abcXd")))
     (pcase-let ((`(,text ,anchor ,cursor ,keys ,expected) case))
       (selection-first-task18--with-buffer text
         (selection-first-task18--select anchor cursor)
@@ -59,7 +59,7 @@
         (should (equal expected (buffer-string)))
         (should (eq 'normal selection-first--state))))))
 
-(ert-deftest selection-first-plural-directed-insertion-is-atomic-and-repeatable ()
+(ert-deftest selection-first-plural-normalized-insertion-is-atomic-and-repeatable ()
   (dolist (case '((selection-first-insert "XabXcd")
                   (selection-first-append "aXbcXd")))
     (pcase-let ((`(,command ,expected) case))

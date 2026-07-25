@@ -4,7 +4,7 @@
 ;; SPDX-License-Identifier: GPL-3.0-or-later
 
 ;;; Commentary:
-;; Human-facing fixture for evaluating directed endpoints, physical cursor
+;; Human-facing fixture for evaluating normalized insertion boundaries, physical cursor
 ;; rendering, typing episodes, edge glyphs, and window lifecycle without loading
 ;; personal configuration or documents.  See docs/human-dogfood.md.
 
@@ -54,10 +54,10 @@ Each specification is (ID NEEDLE REVERSE-P)."
   (with-current-buffer (get-buffer-create selection-first-human-dogfood--buffer)
     (selection-first-human-dogfood--install
      (concat
-      "DIRECTED ENDPOINTS — edit only this disposable buffer\n\n"
+      "NORMALIZED INSERTION — edit only this disposable buffer\n\n"
       "alpha  beta  gamma\n\n"
       "alpha is forward, beta is reverse, gamma is forward.\n"
-      "The visible cursor endpoint should determine `i'; anchor determines `a'.\n")
+      "`i' inserts before each selection; `a' inserts after it; `;' changes only direction.\n")
      '((alpha "alpha" nil) (beta "beta" t) (gamma "gamma" nil))
      'alpha))
   (pop-to-buffer selection-first-human-dogfood--buffer)
@@ -107,13 +107,13 @@ Each specification is (ID NEEDLE REVERSE-P)."
    "SELECTION-FIRST HUMAN DOGFOOD\n"
    "=============================\n\n"
    "This is an isolated, disposable session.  Personal init and documents are not loaded.\n\n"
-   "A. Directed endpoints (current scenario)\n"
+   "A. Normalized before/after insertion (current scenario)\n"
    "  1. Confirm 3 equally solid box cursors: primary plus 2 secondary.\n"
    "  2. Confirm beta is reverse: its cursor is on the left endpoint.\n"
-   "  3. Press `i', type X, Escape.  X should appear at each visible cursor.\n"
+   "  3. Press `i', type X, Escape.  X should appear before all selections.\n"
    "  4. Run M-x selection-first-human-dogfood-reset-directed.\n"
-   "  5. Press `a', type Y, Escape.  Y should appear at each anchor.\n"
-   "  6. Reset, press `;', and confirm endpoints visibly swap; `i' follows them.\n"
+   "  5. Press `a', type Y, Escape.  Y should appear after all selections.\n"
+   "  6. Reset, note insertion locations, press `;': direction swaps but `i'/`a' locations do not.\n"
    "  7. Reset, note Sel N:1/3, press `]' then `['; cursors cycle and the lighter shows Sel N:2/3 then Sel N:1/3.\n\n"
    "B. One-undo typing episodes\n"
    "  1. M-x selection-first-human-dogfood-reset-typing.\n"

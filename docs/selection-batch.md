@@ -43,7 +43,7 @@ The implemented DVP-oriented normal grammar is intentionally small:
 | register | `x` / `y` | vector copy / broadcast-or-pairwise paste |
 | history | `SPC u` / `SPC U` | undo / redo selection-only transformations |
 | history | `u` | undo one whole-buffer text unit and collapse to singleton |
-| insert | `i` / `a` | native singleton insert, or plural batch-insert at directed cursor / anchor endpoints |
+| insert | `i` / `a` | native singleton insert, or plural batch-insert before / after normalized selections |
 | exit | `q` | collapse to primary native region |
 | native | `:` | read and execute one native key sequence |
 | native | `M-x` | choose and execute one native command by name |
@@ -102,11 +102,12 @@ restore normal state in the source buffer only.
 ## Transactional plural insertion MVP
 
 For a singleton, `i` and `a` retain ordinary native Emacs insertion at the
-directed cursor or anchor endpoint. For a plural set they retain the session and
-replace each selection with a unique empty caret at the corresponding directed
-endpoint, then enter `batch-insert`. Reversing with `;` swaps those endpoints.
-Same-position carets are rejected rather than merged or assigned an arbitrary
-owner. Fixed-text `I` and `A` retain their textual before/after semantics.
+normalized beginning or half-open end. For a plural set they retain the session
+and replace each selection with a unique empty caret at the corresponding
+normalized boundary, then enter `batch-insert`. Reversing with `;` changes visual
+direction without changing those spatial insertion boundaries. Same-position
+carets are rejected rather than merged or assigned an arbitrary owner.
+Fixed-text `I` and `A` retain their textual before/after semantics.
 
 `c` is the interactive change operator, distinct from prompt-once fixed `r`.
 It atomically replaces every selected range with a unique empty caret before

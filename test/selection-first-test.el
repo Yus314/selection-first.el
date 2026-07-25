@@ -805,11 +805,11 @@
     (should (equal "aa bb aa" (buffer-string)))
     (should-not (selection-batch-active-p))))
 
-(ert-deftest selection-first-singleton-insert-targets-directed-endpoints ()
-  (dolist (case '((selection-first-insert nil 2)
+(ert-deftest selection-first-singleton-insert-targets-normalized-boundaries ()
+  (dolist (case '((selection-first-insert nil 1)
                   (selection-first-append nil 3)
                   (selection-first-insert t 1)
-                  (selection-first-append t 2)))
+                  (selection-first-append t 3)))
     (pcase-let ((`(,command ,reverse-p ,expected) case))
       (selection-first-test--with-buffer "abc"
         (selection-first-test--select 1 3)
@@ -905,11 +905,11 @@
         (should (= undo-limit 37))
         (should (eq (selection-first--own-session-p) retain-session))))))
 
-(ert-deftest selection-first-plural-insert-targets-directed-endpoints ()
-  (dolist (case '((selection-first-insert nil ((a 2 2) (b 5 5)))
+(ert-deftest selection-first-plural-insert-targets-normalized-boundaries ()
+  (dolist (case '((selection-first-insert nil ((a 1 1) (b 4 4)))
                   (selection-first-append nil ((a 3 3) (b 6 6)))
                   (selection-first-insert t ((a 1 1) (b 4 4)))
-                  (selection-first-append t ((a 2 2) (b 5 5)))))
+                  (selection-first-append t ((a 3 3) (b 6 6)))))
     (pcase-let ((`(,command ,reverse-p ,expected) case))
       (selection-first-test--with-buffer "aa aa"
         (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
@@ -920,9 +920,9 @@
         (should (equal expected (selection-first-test--triples)))
         (should (= 2 (selection-batch-count)))))))
 
-(ert-deftest selection-first-plural-insert-targets-each-mixed-direction-endpoint ()
-  (dolist (case '((selection-first-insert ((forward 2 2) (reverse 4 4)))
-                  (selection-first-append ((forward 3 3) (reverse 5 5)))))
+(ert-deftest selection-first-plural-insert-uses-spatial-semantics-for-mixed-directions ()
+  (dolist (case '((selection-first-insert ((forward 1 1) (reverse 4 4)))
+                  (selection-first-append ((forward 3 3) (reverse 6 6)))))
     (pcase-let ((`(,command ,expected) case))
       (selection-first-test--with-buffer "aa aa"
         (selection-first-install-ranges
@@ -933,6 +933,18 @@
         (should (eq 'reverse
                     (selection-batch-snapshot-primary-id
                      (selection-first-current-snapshot))))))))
+
+(ert-deftest selection-first-insert-and-append-preserve-empty-carets ()
+  (dolist (command '(selection-first-insert selection-first-append))
+    (selection-first-test--with-buffer "abc"
+      (selection-first-install-ranges '((left 1 1) (right 4 4)) 'right)
+      (funcall command)
+      (should (eq selection-first--state 'batch-insert))
+      (should (equal '((left 1 1) (right 4 4))
+                     (selection-first-test--triples)))
+      (should (eq 'right
+                  (selection-batch-snapshot-primary-id
+                   (selection-first-current-snapshot)))))))
 
 (ert-deftest selection-first-batch-insert-literal-multichar-unicode-and-advance ()
   (selection-first-test--with-buffer "ab cd"
@@ -1241,8 +1253,8 @@
       (selection-first-batch-insert-string "X")
       (should (equal "aXbXcd" (buffer-string))))))
 
-(ert-deftest selection-first-batch-entry-rejects-same-position-endpoints ()
-  (dolist (case '((selection-first-insert ((range 1 3) (caret 2 2)))
+(ert-deftest selection-first-batch-entry-rejects-same-normalized-boundaries ()
+  (dolist (case '((selection-first-insert ((range 1 3) (caret 1 1)))
                   (selection-first-append ((range 1 3) (caret 3 3)))))
     (pcase-let ((`(,command ,ranges) case))
       (selection-first-test--with-buffer "abc"
@@ -3321,6 +3333,19 @@
         (should (equal after (buffer-string)))
         (let ((last-command 'undo)) (selection-first-undo))
         (should (equal "aa bb" (buffer-string)))))))
+
+(ert-deftest selection-first-typed-repeat-replans-normalized-reversed-boundaries ()
+  (dolist (case '(("i" "Xabcd Xefgh")
+                  ("a" "abcXd efgXh")))
+    (pcase-let ((`(,key ,expected) case))
+      (selection-first-test--with-buffer "abcd efgh"
+        (selection-first-test--select 4 1)
+        (save-window-excursion
+          (switch-to-buffer (current-buffer))
+          (execute-kbd-macro (kbd (format "%s X <escape>" key))))
+        (selection-first-install-ranges '((next 10 7)) 'next)
+        (selection-first-repeat)
+        (should (equal expected (buffer-string)))))))
 
 (ert-deftest selection-first-typed-repeat-records-ordered-intent-types ()
   (selection-first-test--with-buffer "abc def"
