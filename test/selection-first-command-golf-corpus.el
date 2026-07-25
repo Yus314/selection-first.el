@@ -154,6 +154,33 @@
               :registers (:typed-vector nil) :undo-restores-initial t)
             '("d") '("h") "1.2,1.2" "1.1,1.1" mode-ignored)
            (selection-first-command-golf--task6-case
+            "move-horizontal" 'A
+            "Move every member of a plural forward-directed selection set to its next character"
+            "abcdefghij\n"
+            '(:ranges ((a 1 3) (b 6 8)) :primary a :mode normal)
+            '(:buffer "abcdefghij\n" :selections ((3 4) (8 9))
+              :selected-texts ("c" "h") :direction (forward forward)
+              :primary-index 0 :mode normal :registers (:typed-vector nil)
+              :undo-restores-initial t)
+            '("n")
+            "At least one plural horizontal-move command event is required; n attains one"
+            '("l") "1.1,1.2 1.6,1.7" "1.3,1.3 1.8,1.8"
+            "Pinned Kakoune l directly moves every selection to its next character"
+            mode-ignored)
+           (selection-first-command-golf--task6-case
+            "extend-horizontal" 'A
+            "Extend every member of a plural mixed-direction selection set one character forward"
+            "abcdefghij\n"
+            '(:ranges ((a 1 3) (b 10 6)) :primary a :mode normal)
+            '(:buffer "abcdefghij\n" :selections ((1 4) (7 10))
+              :selected-texts ("abc" "ghi") :direction (forward backward)
+              :primary-index 0 :mode normal :registers (:typed-vector nil)
+              :undo-restores-initial t)
+            '("N")
+            "At least one plural horizontal-extend command event is required; N attains one"
+            '("L") "1.1,1.2 1.9,1.6" "1.1,1.3 1.9,1.7"
+            "Pinned Kakoune L directly extends every directed cursor one character forward")
+           (selection-first-command-golf--task6-case
             "counted-next-character-10" 'A
             "Select the tenth character after the directed cursor with one positive count"
             "abcdefghijklmnop\n"

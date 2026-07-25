@@ -474,11 +474,11 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
                             (alist-get 'result_digest record)))))
 
 (ert-deftest selection-first-command-golf-summary-separates-metric-and-claim-blockers ()
-  (let ((summary (selection-first-command-golf--summary-record 86 39 47 0)))
+  (let ((summary (selection-first-command-golf--summary-record 86 41 45 0)))
     (should (equal "pass" (alist-get 'metric_gate summary)))
     (should (equal "blocked" (alist-get 'parity_claim summary)))
     (should (equal "blocked" (alist-get 'release_gate summary))))
-  (let ((summary (selection-first-command-golf--summary-record 86 39 47 1)))
+  (let ((summary (selection-first-command-golf--summary-record 86 41 45 1)))
     (should (equal "fail" (alist-get 'metric_gate summary)))
     (should (equal "blocked" (alist-get 'release_gate summary))))
   (let ((summary (selection-first-command-golf--summary-record 86 86 0 1)))

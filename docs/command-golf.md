@@ -7,10 +7,10 @@ This harness maintains a finite inventory of required editing tasks. It does **n
 The current corpus has 86 required cases (the prior 84 plus explicit inner and
 whole grave-quoted-string contracts):
 
-- **39 specified and executable contracts**: the prior twenty-seven plus twelve conservative Tier D object contracts;
-- **47 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
+- **41 specified and executable contracts**: the prior thirty-nine plus two plural horizontal-motion contracts;
+- **45 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
 
-Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 39 executable counts and separately reports `provisional_requirements: 47`.
+Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 41 executable counts and separately reports `provisional_requirements: 45`.
 
 Task 15 promotes two-event contracts for inner/whole `word` and `WORD`, double
 and grave quotes, and parentheses, brackets, braces, and angle brackets.  All
@@ -155,6 +155,20 @@ Task 8 assigns `h`/`e` and `H`/`E` to line-bound selection/extension,
 and `,`/`M-,` to keep/drop primary. These are **dogfood candidates**, not a
 completed human DVP ergonomics decision. Existing Task 6 bindings did not move.
 
+Two pre-existing horizontal-motion requirements are now executable without
+aliasing the singleton previous/next-character fixtures. `move-horizontal`
+broadcasts `n`/Kakoune `l` across two forward selections and reproduces exact
+`c` and `h` selections at `1.3,1.3 1.8,1.8`; direction remains ignored only
+because Kakoune singleton descriptors cannot encode it. `extend-horizontal`
+uses a mixed forward/backward plural fixture: `N`/Kakoune `L` reproduces exact
+`abc` and backward `ghi` selections at `1.1,1.3 1.9,1.7`. Both are one-event
+command families, preserve bytes, primary, registers, and undo, and have zero
+delta. The vertical pair remains provisional: selection-first vertical move
+intentionally yields empty boundary carets while Kakoune `j` yields inclusive
+characters, and a mixed-direction extending fixture can cross an anchor with
+different inclusive/half-open selected text. Those observables were not
+ignored or weakened merely to promote the names.
+
 Only five Task 8 requirements were promoted. The pinned executable reproduced
 `x`, `%`, `<a-_>`, `,`, and `<a-,>` against exact fixtures and raw descriptors;
 each is a one-command family and therefore attains a one-event lower bound.
@@ -214,7 +228,7 @@ Changing a specified event, fixture, or expected state therefore fails report mo
 
 Every observable is `strict`, `semantic`, or `ignored` with a reason. Kakoune frontend mode is currently ignored because it is not reliably extracted; output never presents a fabricated measured mode. The registered `directed-cursor-locations` pure oracle has direction-aware raw-state tests for both editor representations, including one-character, wider, BOF/EOL/EOF, backward, and Unicode character-offset examples. No current executable contract uses semantic equivalence. Until reliable raw semantic state (including primary identity) is exported by both runners, schema validation rejects every semantic corpus record rather than accepting an unexercised claim.
 
-JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Each executable record publishes both complete event arrays, counts and delta, modifier and prefix diagnostics for both editors, both executable provenance values, and each editor's minimality status, basis, comparator revision, and review revision. An absent independent review is encoded as JSON `null`, never invented. The result digest binds the record to the executable semantic manifest. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 39 executable records currently have zero positive deltas. The summary is `required_inventory: 86`, `specified: 39`, `provisional_requirements: 47`, and `positive_deltas: 0`. Thus `metric_gate` passes while `parity_claim` and `release_gate` remain blocked by the 47 visible requirements. The dedicated table command renders the same records without contaminating JSONL consumers.
+JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Each executable record publishes both complete event arrays, counts and delta, modifier and prefix diagnostics for both editors, both executable provenance values, and each editor's minimality status, basis, comparator revision, and review revision. An absent independent review is encoded as JSON `null`, never invented. The result digest binds the record to the executable semantic manifest. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 41 executable records currently have zero positive deltas. The summary is `required_inventory: 86`, `specified: 41`, `provisional_requirements: 45`, and `positive_deltas: 0`. Thus `metric_gate` passes while `parity_claim` and `release_gate` remain blocked by the 45 visible requirements. The dedicated table command renders the same records without contaminating JSONL consumers.
 
 ## Corpus maintenance
 
