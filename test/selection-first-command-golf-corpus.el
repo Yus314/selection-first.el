@@ -428,6 +428,18 @@
             '("`") "1.1,1.5 1.7,1.10" "1.1,1.5 1.7,1.10"
             "At least one case operator event is required; backtick attains one")
            (selection-first-command-golf--task6-case
+            "swap-case" 'C
+            "Swap ASCII letter case in two complete mixed-direction selections atomically while leaving digits and punctuation unchanged"
+            "aBc1! -- xYz?9.\n"
+            '(:ranges ((first 1 6) (second 15 10)) :primary first :mode normal)
+            '(:buffer "AbC1! -- XyZ?9.\n" :selections ((1 6) (10 15))
+              :selected-texts ("AbC1!" "XyZ?9") :direction (forward backward)
+              :primary-index 0 :mode normal :registers (:typed-vector nil)
+              :undo-restores-initial t)
+            '("~") "At least one case operator event is required; ~ attains one"
+            '("<a-`>") "1.1,1.5 1.14,1.10" "1.1,1.5 1.14,1.10"
+            "At least one case operator event is required; alt-backtick attains one")
+           (selection-first-command-golf--task6-case
             "replace-character" 'C
             "Replace every character in one Unicode-bearing selection with one prompted character"
             "a日b\n" '(:ranges ((source 1 4)) :primary source :mode normal)

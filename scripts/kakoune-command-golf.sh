@@ -63,7 +63,7 @@ for ((index=0; index<count; index++)); do
     printf '%s: unsafe selection descriptor\n' "$id" >&2; exit 2;
   }
   while IFS= read -r event; do
-    [[ $event == '~' || $event == '`' || $event == '"' || $event == 'λ' ||
+    [[ $event == '~' || $event == '`' || $event == '<a-`>' || $event == '"' || $event == 'λ' ||
        $event == '(' || $event == ')' || $event == '[' || $event == ']' ||
        $event == '{' || $event == '}' || $event == '<' || $event == '>' ||
        $event =~ ^[[:alnum:]_.,%+/@\<\>\;*=-]+$ ]] || {

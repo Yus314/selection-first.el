@@ -7,10 +7,10 @@ This harness maintains a finite inventory of required editing tasks. It does **n
 The current corpus has 86 required cases (the prior 84 plus explicit inner and
 whole grave-quoted-string contracts):
 
-- **41 specified and executable contracts**: the prior thirty-nine plus two plural horizontal-motion contracts;
-- **45 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
+- **42 specified and executable contracts**: the prior forty-one plus the plural mixed-direction swap-case contract;
+- **44 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
 
-Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 41 executable counts and separately reports `provisional_requirements: 45`.
+Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 42 executable counts and separately reports `provisional_requirements: 44`.
 
 Task 15 promotes two-event contracts for inner/whole `word` and `WORD`, double
 and grave quotes, and parentheses, brackets, braces, and angle brackets.  All
@@ -46,6 +46,16 @@ cross-editor undo remains strict for the promoted replacement fixture; where
 future Kakoune records group undo differently, that observable must be marked
 ignored with an exact fixture-specific reason while ERT continues to enforce one
 selection-first action per undo unit.
+
+The promoted `swap-case` fixture is deliberately ASCII: `aBc1! -- xYz?9.\n`
+with forward `(1,6)` and backward `(15,10)` half-open selections and the first
+selection primary.  selection-first `["~"]` and pinned Kakoune
+``["<a-`>"]`` each deliver exactly one modified event, use no prefix transition,
+produce `AbC1! -- XyZ?9.\n`, preserve the ordered ranges, directions, primary,
+and empty register, and restore the fixture with one undo.  Kakoune documents
+alt-backtick as swap case and implements it with `for_each_codepoint<swap_case>`;
+the source maps lowercase codepoints upward and all others downward.  Unicode
+case behavior is intentionally outside this portable command-golf contract.
 
 Task 12 publishes position-free typed recipes only after an explicit Escape
 completion.  `C-g`, mode disable, buffer kill, and foreign-buffer handoff keep
@@ -239,7 +249,7 @@ Changing a specified event, fixture, or expected state therefore fails report mo
 
 Every observable is `strict`, `semantic`, or `ignored` with a reason. Kakoune frontend mode is currently ignored because it is not reliably extracted; output never presents a fabricated measured mode. The registered `directed-cursor-locations` pure oracle has direction-aware raw-state tests for both editor representations, including one-character, wider, BOF/EOL/EOF, backward, and Unicode character-offset examples. No current executable contract uses semantic equivalence. Until reliable raw semantic state (including primary identity) is exported by both runners, schema validation rejects every semantic corpus record rather than accepting an unexercised claim.
 
-JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Each executable record publishes both complete event arrays, counts and delta, modifier and prefix diagnostics for both editors, both executable provenance values, and each editor's minimality status, basis, comparator revision, and review revision. An absent independent review is encoded as JSON `null`, never invented. The result digest binds the record to the executable semantic manifest. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 41 executable records currently have zero positive deltas. The summary is `required_inventory: 86`, `specified: 41`, `provisional_requirements: 45`, and `positive_deltas: 0`. Thus `metric_gate` passes while `parity_claim` and `release_gate` remain blocked by the 45 visible requirements. The dedicated table command renders the same records without contaminating JSONL consumers.
+JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Each executable record publishes both complete event arrays, counts and delta, modifier and prefix diagnostics for both editors, both executable provenance values, and each editor's minimality status, basis, comparator revision, and review revision. An absent independent review is encoded as JSON `null`, never invented. The result digest binds the record to the executable semantic manifest. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 42 executable records currently have zero positive deltas. The summary is `required_inventory: 86`, `specified: 42`, `provisional_requirements: 44`, and `positive_deltas: 0`. Thus `metric_gate` passes while `parity_claim` and `release_gate` remain blocked by the 44 visible requirements. The dedicated table command renders the same records without contaminating JSONL consumers.
 
 ## Corpus maintenance
 
