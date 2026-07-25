@@ -310,6 +310,27 @@
             '("<a-,>") "1.1,1.2 1.4,1.5" "1.4,1.5"
             "Pinned Kakoune alt-comma directly clears the main selection")
            (selection-first-command-golf--task6-case
+            "rotate-primary" 'B
+            "Make the next spatially ordered selection primary without changing text or any directed selection, wrapping after the last"
+            "AL--BETA--ccc--DELTA!\n"
+            '(:ranges ((a 1 3) (b 9 5) (c 11 14)) :primary b :mode normal)
+            '(:buffer "AL--BETA--ccc--DELTA!\n"
+              :selections ((1 3) (5 9) (11 14))
+              :selected-texts ("AL" "BETA" "ccc")
+              :direction (forward backward forward) :primary-index 2
+              :mode normal :registers (:typed-vector nil)
+              :text-undo-entry-absent t)
+            '("]")
+            "At least one primary-rotation command event is required; ] directly attains one"
+            '(")") "1.8,1.5 1.1,1.2 1.11,1.13"
+            "1.11,1.13 1.1,1.2 1.8,1.5"
+            "Pinned Kakoune ) directly rotates the main selection forward and attains one event"
+            '((buffer strict) (selections strict) (selected-texts strict)
+              (direction strict) (primary strict)
+              (mode ignored :reason "Kakoune frontend mode is not reliably extracted")
+              (registers strict)
+              (undo strict :policy text-undo-entry-absent)))
+           (selection-first-command-golf--task6-case
             "regexp-accessible-buffer" 'B
             "Replace an arbitrary current selection with every `foo` regexp match in accessible text"
             "foo xx foo\n" '(:ranges ((source 1 4)) :primary source :mode normal)
@@ -550,7 +571,7 @@
             (cl-loop for (tier . ids) in selection-first-command-golf--required-inventory
                      append (cl-loop for id in ids unless (memq id seen)
                                      collect (selection-first-command-golf--provisional-case id tier)))))
-  "Four executable specifications plus the visible release-blocking required inventory.")
+  "Executable specifications plus the visible release-blocking required inventory.")
 
 (provide 'selection-first-command-golf-corpus)
 ;;; selection-first-command-golf-corpus.el ends here

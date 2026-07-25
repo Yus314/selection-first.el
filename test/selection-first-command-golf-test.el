@@ -584,6 +584,24 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
       (selection-first-command-golf--assert-selection-result
        case (selection-first-command-golf-run-selection-first case)))))
 
+(ert-deftest selection-first-command-golf-rotate-primary-controls-and-wrap ()
+  (let ((base (copy-tree
+               (cl-find "rotate-primary" selection-first-command-golf-corpus
+                        :key (lambda (case) (plist-get case :id)) :test #'equal))))
+    (dolist (probe '((b "[" 0) (c "]" 0) (a "[" 2)))
+      (let ((case (copy-tree base)))
+        (plist-put (plist-get case :initial) :primary (nth 0 probe))
+        (plist-put (plist-get case :selection-first) :events (list (nth 1 probe)))
+        (plist-put (plist-get case :expected) :primary-index (nth 2 probe))
+        (let ((actual (selection-first-command-golf-run-selection-first case)))
+          (selection-first-command-golf--assert-selection-result case actual)
+          (should (equal (plist-get actual :raw-selections)
+                         '((1 3) (9 5) (11 14))))
+          (should (eq (car (plist-get actual :trace))
+                      (if (equal (nth 1 probe) "]")
+                          'selection-first-primary-next
+                        'selection-first-primary-previous))))))))
+
 (defun selection-first-command-golf--kakoune-check-undo-p (case)
   (and (eq (cadr (selection-first-command-golf--observable-entry case 'undo))
            'strict)

@@ -7,10 +7,45 @@ This harness maintains a finite inventory of required editing tasks. It does **n
 The current corpus has 86 required cases (the prior 84 plus explicit inner and
 whole grave-quoted-string contracts):
 
-- **43 specified and executable contracts**: the prior forty-two plus the strict ordered vector-copy contract;
-- **43 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
+- **44 specified and executable contracts**: the prior forty-three plus the strict selection-only primary-rotation contract;
+- **42 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
 
-Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 43 executable counts and separately reports `provisional_requirements: 43`.
+Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 44 executable counts and separately reports `provisional_requirements: 42`.
+
+The promoted `rotate-primary` forward contract uses the portable fixture
+`AL--BETA--ccc--DELTA!\n` and three non-overlapping, unequal-length selections:
+`AL` forward, `BETA` backward, and `ccc` forward. The middle spatial selection
+is initially primary. selection-first `]` and pinned Kakoune `)` each decode to
+exactly one prefix-free event and move only primary index 1 to index 2. `]` is
+an unmodified event; `)` is physically Shift-modified on the canonical US
+keyboard while remaining Kakoune's direct semantic command, not a modifier or
+prefix chord. The event-count delta is zero. Pinned README bindings describe `)`
+as next and `(` as backward; pinned `normal.cc` binds those exact keys to
+`rotate_selections<Forward/Backward>`, whose modulo arithmetic supplies wrap.
+selection-first's normal grammar binds `]`/`[` directly to the matching next/
+previous frontend commands, which delegate the backward flag to the existing
+ordered backend transform.
+
+Normalized ranges `(1,3)`, `(5,9)`, `(11,14)`, raw directions
+forward/backward/forward, texts `AL`/`BETA`/`ccc`, exact buffer bytes, and the
+empty default register remain unchanged. selection-first raw half-open ranges
+are `(1,3)`, `(9,5)`, `(11,14)`. Kakoune's descriptor export is main-first, so
+the spatial initial state with primary index 1 is imported as
+`1.8,1.5 1.1,1.2 1.11,1.13`; after `)` it exports
+`1.11,1.13 1.1,1.2 1.8,1.5`, which canonicalizes to the same three spatial
+ranges with primary index 2. The strict `text-undo-entry-absent` policy does
+not invoke text undo: Emacs's character-modification tick and undo list, and
+Kakoune's timestamp and text history ID, are unchanged.
+
+Auxiliary real-editor controls use the same fixture and preserve every strict
+observable. From middle primary, selection-first `[` and Kakoune `(` move only
+to spatial index 0, whose Kakoune main-first export is
+`1.1,1.2 1.8,1.5 1.11,1.13`. Forward from the last wraps to index 0, and
+backward from the first wraps to index 2; the corresponding main-first exports
+are respectively `1.1,1.2 1.8,1.5 1.11,1.13` and
+`1.11,1.13 1.1,1.2 1.8,1.5`. Focused ERT exercises selection-first backward
+and both wraps, while disposable pinned-runner manifests exercised all four
+Kakoune paths without adding runner or schema machinery.
 
 Task 15 promotes two-event contracts for inner/whole `word` and `WORD`, double
 and grave quotes, and parentheses, brackets, braces, and angle brackets.  All
