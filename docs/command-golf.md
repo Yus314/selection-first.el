@@ -78,6 +78,28 @@ fail. The `text-undo-entry-absent` policy performs no undo action: Emacs checks
 unchanged character-modification tick and undo list, while Kakoune checks both
 buffer timestamp and history ID before/after.
 
+`pairwise-paste` remains provisional after a disposable real-runner probe rather
+than gaining permanent register-seeding machinery prematurely.  The adjacent
+fixture `aaa--BBBBCCCCC--ee\n` uses ordered register values `XY`, `LONGER`, and
+`λZZ`; target ranges select `aaa` forward, `BBBB` backward as the non-first
+primary, and adjacent `CCCCC` forward.  selection-first `["y"]` and pinned
+Kakoune `["R"]` both produce `XY--LONGERλZZ--ee\n` and strictly agree immediately
+after the operation: normalized ranges `(1,3)`, `(5,11)`, `(11,14)`, raw
+directions forward/backward/forward, selected replacement texts, primary index
+1, and the unchanged ordered register vector all match.  `y` is one unmodified
+event; `R` is one Shift-modified event, with no prefix transition for either.
+
+The reviewed probe contract also requires one text undo to restore the initial
+target SelectionSet, and that requirement fails.  selection-first restores the
+fixture bytes but collapses the plural set to a singleton caret at boundary 6.
+Pinned Kakoune restores the bytes but merges the adjacent `BBBB`/`CCCCC` targets.
+A non-adjacent control avoids that merge but still loses the backward direction
+and moves main selection from index 1 to index 2, while selection-first still
+collapses to one caret.  Registers remain unchanged in every path.  Because the
+operation itself matches but undo-selection state does not, selection/direction/
+primary/undo were not weakened and a permanent initial-register seed contract
+was not added solely to promote this case.
+
 Task 12 publishes position-free typed recipes only after an explicit Escape
 completion.  `C-g`, mode disable, buffer kill, and foreign-buffer handoff keep
 already committed text and its undo unit but discard the pending publication,
