@@ -149,7 +149,7 @@ nix flake check path:.
 
 The command-golf task inventory and pinned Kakoune runner are documented in
 [`docs/command-golf.md`](docs/command-golf.md). At the current checkpoint the
-corpus contains 86 requirements: 42 are specified/executable and 44 remain
+corpus contains 86 requirements: 43 are specified/executable and 43 remain
 provisional. All executable cases run in both editors against the pinned
 Kakoune baseline and currently have zero positive event-count deltas. The JSONL
 summary reports the efficiency metric separately from the incomplete parity

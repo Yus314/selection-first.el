@@ -5,7 +5,7 @@ set -euo pipefail
 manifest=$1 results=$2
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 revision=018d402301696834f4ff8443b3cd3df70c13a137
-for tool in jq base64 cmp timeout; do
+for tool in jq base64 cmp timeout sha256sum; do
   command -v "$tool" >/dev/null || { printf 'required tool is unavailable: %s\n' "$tool" >&2; exit 2; }
 done
 timeout_bin=$(command -v timeout)
@@ -53,8 +53,8 @@ for ((index=0; index<count; index++)); do
   initial=$(jq -r '.initial_selection' <<<"$case_json")
   expected_desc=$(jq -r '.expected_selection_desc' <<<"$case_json")
   keys=$(jq -r '.events | join("")' <<<"$case_json")
-  undo=$(jq -r '.check_undo' <<<"$case_json")
-  empty_register=$(jq -r '.check_empty_register' <<<"$case_json")
+  undo_policy=$(jq -r '.undo_policy' <<<"$case_json")
+  register_policy=$(jq -r '.register_oracle.policy' <<<"$case_json")
   [[ $id =~ ^[A-Za-z0-9-]+$ ]] || { printf 'unsafe manifest id\n' >&2; exit 2; }
   [[ $execution_digest =~ ^[0-9a-f]{64}$ ]] || {
     printf '%s: invalid execution digest\n' "$id" >&2; exit 2;
@@ -62,6 +62,31 @@ for ((index=0; index<count; index++)); do
   [[ $initial =~ ^[0-9.,[:space:]]+$ && $expected_desc =~ ^[0-9.,[:space:]]+$ ]] || {
     printf '%s: unsafe selection descriptor\n' "$id" >&2; exit 2;
   }
+  [[ $undo_policy == none || $undo_policy == undo-restores-initial ||
+     $undo_policy == text-undo-entry-absent ]] || {
+    printf '%s: invalid undo policy\n' "$id" >&2; exit 2;
+  }
+  [[ $(jq -r '.register_oracle.register' <<<"$case_json") == '"' ]] || {
+    printf '%s: invalid comparison register\n' "$id" >&2; exit 2;
+  }
+  if [[ $register_policy == empty ]]; then
+    jq -e '.register_oracle | type == "object" and length == 2 and
+           .policy == "empty" and .register == "\""' <<<"$case_json" >/dev/null || {
+      printf '%s: malformed empty-register policy\n' "$id" >&2; exit 2;
+    }
+  elif [[ $register_policy == ordered-vector-sha256 ]]; then
+    jq -e '.register_oracle | type == "object" and length == 4 and
+           .policy == "ordered-vector-sha256" and .register == "\"" and
+           (.count | type == "number" and . > 0 and floor == .) and
+           (.element_sha256 | type == "array") and
+           (.element_sha256 | length) == .count and
+           all(.element_sha256[]; type == "string" and test("^[0-9a-f]{64}$"))' \
+      <<<"$case_json" >/dev/null || {
+      printf '%s: malformed ordered-register policy\n' "$id" >&2; exit 2;
+    }
+  else
+    printf '%s: unsupported register policy\n' "$id" >&2; exit 2
+  fi
   while IFS= read -r event; do
     [[ $event == '~' || $event == '`' || $event == '<a-`>' || $event == '"' || $event == 'λ' ||
        $event == '(' || $event == ')' || $event == '[' || $event == ']' ||
@@ -73,8 +98,35 @@ for ((index=0; index<count; index++)); do
   jq -r '.fixture_base64' <<<"$case_json" | base64 --decode >"$tmp/fixture"
   jq -r '.expected_base64' <<<"$case_json" | base64 --decode >"$tmp/expected"
   cp "$tmp/fixture" "$tmp/work"
-  command="select ${initial}; execute-keys '${keys}'; evaluate-commands %sh{ printf '%s' \"\$kak_selections_char_desc\" > '${tmp}/result.desc'; : %val{selections_char_desc}; }; evaluate-commands %sh{ printf '%s' %reg{\"} > '${tmp}/result.reg'; }; write -force '${tmp}/result.final'"
-  if [[ $undo == true ]]; then
+  if [[ $register_policy == ordered-vector-sha256 ]]; then
+    # These paths are shared by all cases in this manifest.  Reset them so a
+    # prior vector case can never satisfy a later case's digest comparison.
+    : >"$tmp/register.count"
+    : >"$tmp/register.sha256"
+  fi
+  command="select ${initial}"
+  if [[ $undo_policy == text-undo-entry-absent ]]; then
+    command+="; evaluate-commands %sh{ printf '%s %s' \"\$kak_timestamp\" \"\$kak_history_id\" > '${tmp}/state.before'; : %val{timestamp} %val{history_id}; }"
+  fi
+  if [[ $register_policy == ordered-vector-sha256 ]]; then
+    # Preserve every execute-keys default register except the declared comparison
+    # register. Kakoune supplies shell-quoted register atoms; only this fixed
+    # script evaluates that trusted quoting, never shell text from the manifest.
+    command+="; execute-keys -save-regs '/|^@:' '${keys}'"
+  else
+    command+="; execute-keys '${keys}'"
+  fi
+  command+="; evaluate-commands %sh{ printf '%s' \"\$kak_selections_char_desc\" > '${tmp}/result.desc'; : %val{selections_char_desc}; }"
+  if [[ $register_policy == ordered-vector-sha256 ]]; then
+    command+="; evaluate-commands %sh{ eval \"set -- \$kak_quoted_reg_dquote\"; printf '%s\\n' \"\$#\" > '${tmp}/register.count'; for value do digest=\$(printf '%s' \"\$value\" | sha256sum); printf '%.64s\\n' \"\$digest\" >> '${tmp}/register.sha256'; done; : %reg{dquote}; }"
+  else
+    command+="; evaluate-commands %sh{ printf '%s' %reg{\"} > '${tmp}/result.reg'; }"
+  fi
+  if [[ $undo_policy == text-undo-entry-absent ]]; then
+    command+="; evaluate-commands %sh{ printf '%s %s' \"\$kak_timestamp\" \"\$kak_history_id\" > '${tmp}/state.after'; : %val{timestamp} %val{history_id}; }"
+  fi
+  command+="; write -force '${tmp}/result.final'"
+  if [[ $undo_policy == undo-restores-initial ]]; then
     command+="; execute-keys u; write -force '${tmp}/result.undo'"
   fi
   command+='; quit!'
@@ -83,12 +135,33 @@ for ((index=0; index<count; index++)); do
   [[ $(<"$tmp/result.desc") == "$expected_desc" ]] || {
     printf '%s: selection descriptor differs: %s\n' "$id" "$(<"$tmp/result.desc")" >&2; exit 1;
   }
-  if [[ $empty_register == true && -s "$tmp/result.reg" ]]; then
+  if [[ $register_policy == empty && -s "$tmp/result.reg" ]]; then
     printf '%s: non-yanking register changed\n' "$id" >&2; exit 1
   fi
-  if [[ $undo == true ]]; then
+  if [[ $register_policy == ordered-vector-sha256 ]]; then
+    expected_count=$(jq -r '.register_oracle.count' <<<"$case_json")
+    [[ $(<"$tmp/register.count") == "$expected_count" ]] || {
+      printf '%s: ordered register element count differs\n' "$id" >&2; exit 1;
+    }
+    mapfile -t actual_digests <"$tmp/register.sha256"
+    [[ ${#actual_digests[@]} -eq expected_count ]] || {
+      printf '%s: ordered register digest count differs\n' "$id" >&2; exit 1;
+    }
+    for ((element=0; element<expected_count; element++)); do
+      expected_digest=$(jq -r ".register_oracle.element_sha256[$element]" <<<"$case_json")
+      [[ ${actual_digests[$element]:-} == "$expected_digest" ]] || {
+        printf '%s: ordered register element digest differs\n' "$id" >&2; exit 1;
+      }
+    done
+  fi
+  if [[ $undo_policy == undo-restores-initial ]]; then
     cmp -s "$tmp/fixture" "$tmp/result.undo" || {
       printf '%s: one undo did not restore fixture\n' "$id" >&2; exit 1;
+    }
+  fi
+  if [[ $undo_policy == text-undo-entry-absent ]]; then
+    cmp -s "$tmp/state.before" "$tmp/state.after" || {
+      printf '%s: text timestamp or history id changed\n' "$id" >&2; exit 1;
     }
   fi
   jq -nc --arg schema selection-first-command-golf-v1 --arg id "$id" --arg revision "$revision" \

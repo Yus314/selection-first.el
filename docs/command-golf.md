@@ -7,10 +7,10 @@ This harness maintains a finite inventory of required editing tasks. It does **n
 The current corpus has 86 required cases (the prior 84 plus explicit inner and
 whole grave-quoted-string contracts):
 
-- **42 specified and executable contracts**: the prior forty-one plus the plural mixed-direction swap-case contract;
-- **44 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
+- **43 specified and executable contracts**: the prior forty-two plus the strict ordered vector-copy contract;
+- **43 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
 
-Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 42 executable counts and separately reports `provisional_requirements: 44`.
+Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 43 executable counts and separately reports `provisional_requirements: 43`.
 
 Task 15 promotes two-event contracts for inner/whole `word` and `WORD`, double
 and grave quotes, and parentheses, brackets, braces, and angle brackets.  All
@@ -56,6 +56,27 @@ and empty register, and restore the fixture with one undo.  Kakoune documents
 alt-backtick as swap case and implements it with `for_each_codepoint<swap_case>`;
 the source maps lowercase codepoints upward and all others downward.  Unicode
 case behavior is intentionally outside this portable command-golf contract.
+
+The promoted `vector-copy` fixture is `A--BETA--ccc--DELTA!\n`, with ordered
+selection-first ranges `(1,2)` forward, `(8,4)` backward, and `(10,13)` forward;
+the middle selection is primary. selection-first `x` and pinned Kakoune `y`
+are each exactly one unmodified, prefix-free event. Both preserve exact buffer
+bytes and directed selections, and produce ordered values `A`, `BETA`, `ccc`.
+Kakoune stores selections in canonical buffer order while retaining a main
+index. The initial descriptor therefore names BETA first to make it main;
+Kakoune's main-first raw export is `1.7,1.4 1.10,1.12 1.1,1.1`, which strictly
+identifies primary index 1 after canonicalization rather than weakening primary.
+
+The register oracle is hidden and data-only: the manifest carries register
+name, element count, and one SHA-256 per ordered element. Only for this policy,
+the runner preserves `/|^@:` around `execute-keys`, deliberately excluding the
+default quote register so `y` remains observable. A fixed shell snippet hashes
+each atom supplied through Kakoune's shell-quoted register expansion; neither
+payloads nor joined plaintext enter JSONL, reports, or diagnostics. Separate
+negative runner tests mutate value, order, and count and require all three to
+fail. The `text-undo-entry-absent` policy performs no undo action: Emacs checks
+unchanged character-modification tick and undo list, while Kakoune checks both
+buffer timestamp and history ID before/after.
 
 Task 12 publishes position-free typed recipes only after an explicit Escape
 completion.  `C-g`, mode disable, buffer kill, and foreign-buffer handoff keep
@@ -113,7 +134,7 @@ deletion also leaves different cross-editor selection representations.  Plain
 Kakoune `c` is not the register-equivalent comparator because it yanks the two
 sources into the default register; pinned source maps `<a-c>` to the same
 replace insertion mode without yanking.  Selection, selected text, and
-direction are not ignored to force promotion, so accounting remains 42/44.
+direction are not ignored to force promotion, so this requirement remains provisional.
 
 Task 11 deliberately supports counts only for character move/extend and
 find/till.  These are the families for which promoted count fixtures demonstrate
@@ -261,14 +282,14 @@ make command-golf-table   # human TSV table only
 Report mode does not merely count declarations:
 
 1. Emacs validates the corpus and generates a data-only JSON manifest for every specified Kakoune record. The runner refuses executable overrides, resolves the binary inside the pinned flake package output, and verifies that package's actual Nix derivation directly references the separately exposed fixed-output source derivation before accepting the revision string.
-2. The pinned binary consumes that manifest (no hardcoded case table), installs the declared fixture and initial selection, executes the exact event array, and checks bytes, raw selection descriptor, register contract, and undo where a text change occurred.
-3. Each result carries an execution digest over a deterministic canonical encoding of the fixture bytes, complete initial state and selections, both full event arrays, expected bytes and state, effective observable policies and check flags, Kakoune descriptors, and comparator revision. Emacs requires an exact digest match before it accepts the artifact, then executes every specified selection-first event array through `execute-kbd-macro` and asserts the declared oracle before emitting a count. Fixture payloads are represented by hashes in the digest input and are never logged.
+2. The pinned binary consumes that manifest (no hardcoded case table), installs the declared fixture and initial selection, executes the exact event array, and checks bytes, raw selection descriptor, the declared empty or ordered-digest register contract, and the declared undo/history policy.
+3. Each result carries an execution digest over a deterministic canonical encoding of the fixture bytes, complete initial state and selections, both full event arrays, expected bytes and state, effective observable policies, register oracle, undo policy, Kakoune descriptors, and comparator revision. Emacs requires an exact digest match before it accepts the artifact, then executes every specified selection-first event array through `execute-kbd-macro` and asserts the declared oracle before emitting a count. Fixture payloads are represented by hashes in the digest input and are never logged.
 
 Changing a specified event, fixture, or expected state therefore fails report mode. Manifest IDs, descriptors, and event syntax are validated as data; neither runner evaluates arbitrary corpus Lisp or shell. The runner enters a Nix development environment containing explicit GNU coreutils (`timeout`, `base64`, `cmp`) and `jq`, so the declared Linux/Darwin paths do not rely on host `timeout`.
 
 Every observable is `strict`, `semantic`, or `ignored` with a reason. Kakoune frontend mode is currently ignored because it is not reliably extracted; output never presents a fabricated measured mode. The registered `directed-cursor-locations` pure oracle has direction-aware raw-state tests for both editor representations, including one-character, wider, BOF/EOL/EOF, backward, and Unicode character-offset examples. No current executable contract uses semantic equivalence. Until reliable raw semantic state (including primary identity) is exported by both runners, schema validation rejects every semantic corpus record rather than accepting an unexercised claim.
 
-JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Each executable record publishes both complete event arrays, counts and delta, modifier and prefix diagnostics for both editors, both executable provenance values, and each editor's minimality status, basis, comparator revision, and review revision. An absent independent review is encoded as JSON `null`, never invented. The result digest binds the record to the executable semantic manifest. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 42 executable records currently have zero positive deltas. The summary is `required_inventory: 86`, `specified: 42`, `provisional_requirements: 44`, and `positive_deltas: 0`. Thus `metric_gate` passes while `parity_claim` and `release_gate` remain blocked by the 44 visible requirements. The dedicated table command renders the same records without contaminating JSONL consumers.
+JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Each executable record publishes both complete event arrays, counts and delta, modifier and prefix diagnostics for both editors, both executable provenance values, and each editor's minimality status, basis, comparator revision, and review revision. An absent independent review is encoded as JSON `null`, never invented. The result digest binds the record to the executable semantic manifest. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 43 executable records currently have zero positive deltas. The summary is `required_inventory: 86`, `specified: 43`, `provisional_requirements: 43`, and `positive_deltas: 0`. Thus `metric_gate` passes while `parity_claim` and `release_gate` remain blocked by the 43 visible requirements. The dedicated table command renders the same records without contaminating JSONL consumers.
 
 ## Corpus maintenance
 

@@ -50,11 +50,47 @@
 (defun selection-first-command-golf--observable-entry (case field)
   (or (assq field (plist-get case :observables)) (list field 'strict)))
 
-(defun selection-first-command-golf--expected-key (field)
-  (alist-get field '((buffer . :buffer) (selections . :selections)
-                     (selected-texts . :selected-texts) (direction . :direction)
-                     (primary . :primary-index) (mode . :mode)
-                     (registers . :registers) (undo . :undo-restores-initial))))
+(defun selection-first-command-golf--undo-policy (case)
+  (or (plist-get (cddr (selection-first-command-golf--observable-entry case 'undo))
+                 :policy)
+      'undo-restores-initial))
+
+(defun selection-first-command-golf--expected-key (case field)
+  (if (eq field 'undo)
+      (pcase (selection-first-command-golf--undo-policy case)
+        ('undo-restores-initial :undo-restores-initial)
+        ('text-undo-entry-absent :text-undo-entry-absent)
+        (_ (error "Unknown undo policy")))
+    (alist-get field '((buffer . :buffer) (selections . :selections)
+                       (selected-texts . :selected-texts) (direction . :direction)
+                       (primary . :primary-index) (mode . :mode)
+                       (registers . :registers)))))
+
+(defun selection-first-command-golf--register-oracle (case)
+  (or (plist-get (plist-get case :kakoune) :register-oracle)
+      '(:policy empty :register "\"")))
+
+(defun selection-first-command-golf--validate-register-oracle (oracle)
+  (let ((policy (plist-get oracle :policy))
+        (register (plist-get oracle :register)))
+    (unless (and (equal register "\"")
+                 (memq policy '(empty ordered-vector-sha256)))
+      (error "Malformed register oracle policy"))
+    (pcase policy
+      ('empty
+       (unless (equal oracle '(:policy empty :register "\""))
+         (error "Malformed empty register oracle")))
+      ('ordered-vector-sha256
+       (let ((count (plist-get oracle :count))
+             (digests (plist-get oracle :element-sha256)))
+         (unless (and (= (length oracle) 8)
+                      (integerp count) (> count 0)
+                      (listp digests) (= count (length digests))
+                      (cl-every (lambda (digest)
+                                  (and (stringp digest)
+                                       (string-match-p "\\`[0-9a-f]\\{64\\}\\'" digest)))
+                                digests))
+           (error "Malformed ordered register digest oracle")))))))
 
 (defun selection-first-command-golf-validate-corpus (&optional corpus)
   (let* ((cases (or corpus selection-first-command-golf-corpus))
@@ -94,7 +130,7 @@
             (pcase-let* ((entry (selection-first-command-golf--observable-entry case field))
                          (policy (cadr entry)) (props (cddr entry))
                          (expected (plist-get case :expected))
-                         (key (selection-first-command-golf--expected-key field)))
+                         (key (selection-first-command-golf--expected-key case field)))
               (unless (memq policy '(strict semantic ignored)) (error "Bad observable policy"))
               (when (and (memq policy '(semantic ignored)) (not (plist-get props :reason)))
                 (error "%s observable lacks reason" policy))
@@ -107,6 +143,11 @@
                   (error "Semantic observable lacks registered projection or projected oracle")))
               (when (and (eq policy 'strict) (not (plist-member expected key)))
                 (error "Missing expected oracle for %s" field))))
+          (unless (memq (selection-first-command-golf--undo-policy case)
+                        '(undo-restores-initial text-undo-entry-absent))
+            (error "Malformed undo policy"))
+          (selection-first-command-golf--validate-register-oracle
+           (selection-first-command-golf--register-oracle case))
           (dolist (editor '(:selection-first :kakoune))
             (let ((record (plist-get case editor)))
               (selection-first-command-golf-event-count (plist-get record :events))
@@ -228,18 +269,22 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
                               (apply original command args)))))
               (advice-add 'command-execute :around advice)
               (unwind-protect
-                  (progn
+                  (let ((undo-before (copy-tree buffer-undo-list))
+                        (tick-before (buffer-chars-modified-tick)))
                   (execute-kbd-macro
                    (kbd (mapconcat #'identity
                                    (plist-get (plist-get case :selection-first) :events) " ")))
                   (let* ((state (selection-first-command-golf--capture))
                          (changed (not (equal fixture (plist-get state :buffer))))
+                         (no-text-undo (and (= tick-before (buffer-chars-modified-tick))
+                                            (equal undo-before buffer-undo-list)))
                          (undo-ok (if changed
                                       (progn
                                         (undo-only 1)
                                         (equal fixture (buffer-string)))
                                     t)))
                     (setq state (plist-put state :undo-restores-initial undo-ok))
+                    (setq state (plist-put state :text-undo-entry-absent no-text-undo))
                     (plist-put state :trace (mapcar #'cadr (reverse trace)))
                     state))
                 (advice-remove 'command-execute advice)))
@@ -260,7 +305,7 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
   (dolist (field selection-first-command-golf-observable-fields)
     (let* ((entry (selection-first-command-golf--observable-entry case field))
            (policy (cadr entry)) (props (cddr entry))
-           (key (selection-first-command-golf--expected-key field)))
+           (key (selection-first-command-golf--expected-key case field)))
       (pcase policy
         ('strict
          (should (equal (plist-get (plist-get case :expected) key)
@@ -352,6 +397,32 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
                 case)))
       (should-error (selection-first-command-golf-validate-corpus (list bad))))))
 
+(ert-deftest selection-first-command-golf-schema-rejects-malformed-register-oracles ()
+  (let ((base (copy-tree
+               (cl-find "vector-copy" selection-first-command-golf-corpus
+                        :key (lambda (case) (plist-get case :id)) :test #'equal))))
+    (dolist (oracle
+             '((:policy ordered-vector-sha256 :register "\"" :count 2
+                :element-sha256 ("559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd"))
+               (:policy ordered-vector-sha256 :register "\"" :count 1
+                :element-sha256 ("not-a-digest"))
+               (:policy ordered-vector-sha256 :register a :count 1
+                :element-sha256 ("559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd"))
+               (:policy shell :register "\"")))
+      (let ((case (copy-tree base)))
+        (plist-put (plist-get case :kakoune) :register-oracle oracle)
+        (should-error (selection-first-command-golf-validate-corpus (list case))))))
+  (let ((case (copy-tree (car selection-first-command-golf-corpus))))
+    (plist-put (plist-get case :kakoune) :register-oracle
+               '(:policy empty :register "\"" :count 0))
+    (should-error (selection-first-command-golf-validate-corpus (list case)))))
+
+(ert-deftest selection-first-command-golf-schema-rejects-malformed-undo-policy ()
+  (let ((case (copy-tree (car selection-first-command-golf-corpus))))
+    (setf (alist-get 'undo (plist-get case :observables))
+          '(undo strict :policy pretend-undo))
+    (should-error (selection-first-command-golf-validate-corpus (list case)))))
+
 (ert-deftest selection-first-command-golf-register-fixture-is-isolated ()
   (let* ((case (copy-tree (car selection-first-command-golf-corpus)))
          (selection-batch-register '("outer")))
@@ -426,6 +497,27 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
       (setenv "SELECTION_FIRST_KAKOUNE_RESULTS" old)
       (delete-file results))))
 
+(ert-deftest selection-first-command-golf-digest-binds-register-and-undo-policies ()
+  (let* ((original (copy-tree
+                    (cl-find "vector-copy" selection-first-command-golf-corpus
+                             :key (lambda (case) (plist-get case :id)) :test #'equal)))
+         (digest (selection-first-command-golf--kakoune-execution-digest original)))
+    (dolist (changed
+             (list
+              (let ((case (copy-tree original)))
+                (plist-put (plist-get (plist-get case :kakoune) :register-oracle)
+                           :count 2)
+                case)
+              (let ((case (copy-tree original)))
+                (setf (alist-get 'undo (plist-get case :observables))
+                      '(undo strict :policy undo-restores-initial))
+                case)))
+      (should-not (equal digest
+                         (selection-first-command-golf--kakoune-execution-digest changed))))
+    (let ((json (json-serialize
+                 (selection-first-command-golf--report-record original))))
+      (should-not (string-match-p "BETA\\|ccc\\|559aead" json)))))
+
 (ert-deftest selection-first-command-golf-projection-directed-boundaries ()
   ;; Forward one-character at BOF and backward wider selection project to the
   ;; same explicit boundary oracle for both raw editor representations.
@@ -498,6 +590,23 @@ entries are empty boundary pairs.  Return (BOUNDARIES PRIMARY-INDEX)."
        (not (equal (plist-get case :fixture)
                    (plist-get (plist-get case :expected) :buffer)))))
 
+(defun selection-first-command-golf--kakoune-undo-policy (case)
+  (let ((observable (cadr (selection-first-command-golf--observable-entry case 'undo)))
+        (policy (selection-first-command-golf--undo-policy case)))
+    (cond
+     ((not (eq observable 'strict)) 'none)
+     ((eq policy 'text-undo-entry-absent) policy)
+     ((selection-first-command-golf--kakoune-check-undo-p case) policy)
+     (t 'none))))
+
+(defun selection-first-command-golf--register-manifest-oracle (case)
+  (let ((oracle (selection-first-command-golf--register-oracle case)))
+    `((policy . ,(symbol-name (plist-get oracle :policy)))
+      (register . ,(plist-get oracle :register))
+      ,@(when (eq (plist-get oracle :policy) 'ordered-vector-sha256)
+          `((count . ,(plist-get oracle :count))
+            (element_sha256 . ,(vconcat (plist-get oracle :element-sha256))))))))
+
 (defun selection-first-command-golf--canonical-string (value)
   "Return the deterministic, readable-Lisp encoding of VALUE used for digests."
   (let ((print-circle nil) (print-escape-newlines t)
@@ -539,8 +648,8 @@ the canonical encoding, so diagnostics never disclose private fixture text."
             :kakoune-initial-selection (plist-get kak :initial-selection)
             :kakoune-expected-selection-desc
             (plist-get kak :expected-selection-desc)
-            :check-empty-register t
-            :check-undo (selection-first-command-golf--kakoune-check-undo-p case))))))
+            :register-oracle (selection-first-command-golf--register-oracle case)
+            :undo-policy (selection-first-command-golf--kakoune-undo-policy case))))))
 
 (defun selection-first-command-golf--base64-utf8 (text)
   "Return UTF-8 bytes of TEXT encoded as unbroken base64."
@@ -563,8 +672,9 @@ No Lisp forms or shell fragments are serialized."
                   (expected_base64 . ,(selection-first-command-golf--base64-utf8
                                        (plist-get (plist-get case :expected) :buffer)))
                   (expected_selection_desc . ,(plist-get kak :expected-selection-desc))
-                  (check_empty_register . t)
-                  (check_undo . ,(selection-first-command-golf--kakoune-check-undo-p case)))
+                  (register_oracle . ,(selection-first-command-golf--register-manifest-oracle case))
+                  (undo_policy . ,(symbol-name
+                                   (selection-first-command-golf--kakoune-undo-policy case))))
                 records))))
     (let ((coding-system-for-write 'utf-8-unix))
       (with-temp-file path

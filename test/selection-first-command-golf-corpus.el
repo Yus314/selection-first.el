@@ -440,6 +440,40 @@
             '("~") "At least one case operator event is required; ~ attains one"
             '("<a-`>") "1.1,1.5 1.14,1.10" "1.1,1.5 1.14,1.10"
             "At least one case operator event is required; alt-backtick attains one")
+           (let ((case
+                  (selection-first-command-golf--task6-case
+                   "vector-copy" 'C
+                   "Copy three ordered mixed-direction selections into a three-element typed register without changing text or selection state"
+                   "A--BETA--ccc--DELTA!\n"
+                   '(:ranges ((a 1 2) (b 8 4) (c 10 13)) :primary b :mode normal)
+                   `(:buffer "A--BETA--ccc--DELTA!\n"
+                     :selections ((1 2) (4 8) (10 13))
+                     :selected-texts ("A" "BETA" "ccc")
+                     :direction (forward backward forward) :primary-index 1
+                     :mode normal
+                     :registers
+                     (:typed-vector
+                      ,(selection-batch-text-vector-create
+                        :values ["A" "BETA" "ccc"] :primary-index 1
+                        :metadata '(:text-properties preserve :source selection-batch-copy)))
+                     :text-undo-entry-absent t)
+                   '("x")
+                   "At least one copy command event is required; x attains one without a prefix"
+                   '("y") "1.7,1.4 1.1,1.1 1.10,1.12"
+                   "1.7,1.4 1.10,1.12 1.1,1.1"
+                   "Pinned Kakoune y is the direct yank family and attains one event"
+                   '((buffer strict) (selections strict) (selected-texts strict)
+                     (direction strict) (primary strict)
+                     (mode ignored :reason "Kakoune frontend mode is not reliably extracted")
+                     (registers strict) (undo strict :policy text-undo-entry-absent)))))
+             (plist-put
+              (plist-get case :kakoune) :register-oracle
+              '(:policy ordered-vector-sha256 :register "\"" :count 3
+                :element-sha256
+                ("559aead08264d5795d3909718cdd05abd49572e84fe55590eef31a88a08fdffd"
+                 "639181fd63cbad6e274ecd205b79f5c3e7c11971cac617ee8bddcac6e79b20e7"
+                 "64daa44ad493ff28a96effab6e77f1732a3d97d83241581b37dbd70a7a4900fe")))
+             case)
            (selection-first-command-golf--task6-case
             "replace-character" 'C
             "Replace every character in one Unicode-bearing selection with one prompted character"
