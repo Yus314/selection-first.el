@@ -2512,12 +2512,17 @@ target command still crosses the normal owned/native boundary."
                   selection-first--normal-commands))
              (error nil)))))
 
+(defun selection-first--administrative-command-p (command)
+  "Return non-nil when COMMAND handles an administrative focus event."
+  (memq command '(handle-focus-in handle-focus-out)))
+
 (defun selection-first--around-command-execute (original command &rest arguments)
   "Call ORIGINAL for COMMAND through the appropriate selection boundary.
 ARGUMENTS are the remaining arguments to `command-execute'.  Frontend grammar
 commands retain their own atomic boundaries.  Disabled native commands reach
-Emacs unchanged.  Other native commands collapse plural state before execution,
-or invalidate singleton history afterward if they changed source text."
+Emacs unchanged, as do administrative focus handlers.  Other native commands
+collapse plural state before execution, or invalidate singleton history
+afterward if they changed source text."
   (cond
    ((and selection-first-mode (eq selection-first--state 'batch-insert)
          (commandp command)
@@ -2527,6 +2532,7 @@ or invalidate singleton history afterward if they changed source text."
         (not (eq selection-first--state 'normal))
         (not (commandp command))
         (selection-first--normal-command-p command)
+        (selection-first--administrative-command-p command)
         (and (symbolp command) (get command 'disabled)))
     (apply original command arguments))
    ((selection-first--own-session-p)

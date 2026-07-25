@@ -2320,6 +2320,26 @@
     (should-not (selection-batch-active-p))
     (should (eq selection-first--state 'normal))))
 
+(ert-deftest selection-first-focus-handlers-preserve-plural-session ()
+  (selection-first-test--with-buffer "aa aa"
+    (selection-first-test--select 1 3)
+    (selection-first-gather-same-all)
+    (let ((before (selection-first-current-snapshot))
+          calls)
+      (cl-letf (((symbol-function 'handle-focus-out)
+                 (lambda () (interactive) (push 'out calls)))
+                ((symbol-function 'handle-focus-in)
+                 (lambda () (interactive) (push 'in calls))))
+        (command-execute 'handle-focus-out)
+        (command-execute 'handle-focus-in))
+      (should (equal '(in out) calls))
+      (should (selection-batch-active-p))
+      (should (equal before (selection-first-current-snapshot)))
+      ;; An ordinary unspecified native command still takes ownership.
+      (command-execute 'ignore)
+      (should-not (selection-batch-active-p))
+      (should (eq selection-first--state 'normal)))))
+
 (ert-deftest selection-first-plural-frontend-alias-retains-atomic-semantics ()
   (unwind-protect
       (progn
