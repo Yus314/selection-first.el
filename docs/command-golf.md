@@ -96,6 +96,25 @@ spanning the original selections plus inserted text.  Selection, selected text,
 and direction were not ignored merely to promote these base operations; a true
 empty-caret fixture is unavailable in Kakoune's inclusive selection model.
 
+`replace-fixed-string` likewise remains provisional after a strict real-runner
+probe.  The portable fixture `a--WXYZ--z\n` selects `a` forward and `WXYZ`
+backward, with the first selection primary; the two-character payload `XY` is
+therefore longer than one source and shorter than the other.  selection-first
+`["r","X","Y","RET"]` and pinned Kakoune
+`["<a-c>","X","Y","<esc>"]` both produce `XY--XY--z\n`, keep the first
+selection primary and the non-yanking register empty, and restore the fixture
+with one undo.  The post-operation model is not equivalent: selection-first
+selects replacement ranges `(1,3)` forward and `(7,5)` backward (normalized
+ranges `(1,3)` and `(5,7)`, texts `XY`/`XY`), whereas Kakoune exits change mode
+at singleton selections `1.3,1.3 1.7,1.7`, selecting the following `-`
+characters.  Adjacent `aWXYZ\n` selections reproduce the same mismatch after
+producing `XYXY\n` (`(1,3)`/`(5,3)` versus `1.3,1.3 1.5,1.5`); empty payload
+deletion also leaves different cross-editor selection representations.  Plain
+Kakoune `c` is not the register-equivalent comparator because it yanks the two
+sources into the default register; pinned source maps `<a-c>` to the same
+replace insertion mode without yanking.  Selection, selected text, and
+direction are not ignored to force promotion, so accounting remains 42/44.
+
 Task 11 deliberately supports counts only for character move/extend and
 find/till.  These are the families for which promoted count fixtures demonstrate
 value; word, logical-line, primary rotation, occurrence gathering, and all
