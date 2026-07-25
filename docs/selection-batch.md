@@ -319,6 +319,22 @@ selection-first reaches the same singleton bytes in two events, but preserves a
 backward source direction where pinned Kakoune normalizes it forward. Strict
 command-golf certification therefore remains provisional.
 
+## Nested-object disposition
+
+No nested-object key is allocated. Pinned Kakoune nested selection splits each
+source range into every contained object at a requested depth, whereas positive
+selection-first object count chooses one enclosing object per source. A pinned
+probe on `(a) (b) ((c))` returned three depth-1 nested selections and one
+depth-2 selection; surrounding count 2 at `c` instead returned the single
+enclosing `(c)` range. The behaviors are therefore not aliases.
+
+The existing pure object transform preserves one source ID per one result. A
+faithful nested transform needs an explicit one-to-many policy for child IDs,
+logical ordering, primary inheritance, parent collisions, history, and repeat.
+Pinned nested indentation is also explicitly unimplemented. The feature is
+deferred until that separate typed contract and comparator exist, rather than
+shipping a partial command or mislabeling enclosing count as nested selection.
+
 ## Tests
 
 Run the source gates with:

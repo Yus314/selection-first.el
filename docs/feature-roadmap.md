@@ -14,7 +14,7 @@ Baseline before this tranche: 474 normal ERT tests, 3 minimal smoke tests,
 | Paragraph | Select the containing paragraph | Portable v1 contract below | Implemented | 483/483 pass | Provisional | Pending | `z p` / `Z p`; extend uses `M-z p` / `M-Z p` | Pinned Kakoune normalizes backward direction and exposes inconsistent count-2 inner/whole expansion |
 | Argument | Select the containing argument | Portable v1 contract below | Implemented | 488/488 pass | Provisional | Pending | `z u` / `Z u`; extend uses `M-z u` / `M-Z u` | Mixed-direction and syntax-table equivalence are not certified against pinned Kakoune |
 | Indentation block | Select the containing indentation block | Portable v1 contract below | Implemented | 492/492 pass | Provisional | Pending | `z i` / `Z i`; extend uses `M-z i` / `M-Z i` | Pinned Kakoune ignores count and normalizes backward direction |
-| Nested object | Select nested/enclosing object results | Disposition not frozen | Investigation required | Not started | Provisional | Pending | None | May be redundant with existing positive-count enclosing objects |
+| Nested object | Split each source selection into contained object results | Pinned semantics investigated below | Deferred; no command admitted | No new ERT | Rejected as a count alias | Pending | None | One-to-many IDs/primary/repeat policy is unresolved; pinned nested indentation is unimplemented |
 
 ## Number object v1
 
@@ -122,6 +122,32 @@ prefixes despite normal-state `i` remaining insertion. Pinned probes on
 `2.1,6.1` for whole; count 2 returned the same ranges. The byte ranges and
 two-event sequences match selection-first, but pinned Kakoune rewrites a
 backward source forward, so strict certification remains provisional.
+
+## Nested-object disposition
+
+Disposition: **distinct from enclosing count; defer rather than add an alias or
+an incomplete command**.
+
+Pinned Kakoune's nested operation is a one-to-many transform over the contents
+of every current selection. It is not another spelling of surrounding-object
+count. On `(a) (b) ((c))`, an inner nested-parentheses probe over the complete
+range produced three selections (`1.10,1.12`, `1.2,1.2`, and `1.6,1.6`), while
+count 2 produced only the depth-2 `1.11,1.11`. By contrast, count 2 on the
+surrounding inner-parentheses command at `c` produced one enclosing
+`1.10,1.12` selection. Pinned `select_nested_arguments` similarly splits each
+source range at top-level separators, while `select_nested_indents` throws
+`nested indents are not implemented`.
+
+The current selection-first object contract deliberately maps each source ID to
+exactly one result and preserves that ID, logical position, direction, and
+primary identity. A faithful nested operation must instead define deterministic
+child IDs, source-to-many ordering, primary inheritance, overlap/collision
+policy across different parents, repeat at new ranges, and selection-history
+round trips. Adding a key before those policies exist would silently weaken the
+closed object guarantees; treating positive enclosing count as equivalent would
+be observably false. No key or alias is therefore allocated in this tranche.
+Future admission requires a separate typed one-to-many transform contract and a
+strict shared comparator fixture; it is not blocked from later implementation.
 
 ## Input-method committed-text spike
 
