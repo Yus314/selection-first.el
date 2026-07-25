@@ -110,8 +110,8 @@
             export SELECTION_FIRST_GOLF_PINNED_ENV=1
             ${pkgs.bash}/bin/bash scripts/command-golf.sh --check > "$TMPDIR/report.jsonl"
             ${pkgs.jq}/bin/jq -e 'select(.type == "summary") |
-              .required_inventory == 86 and .specified == 39 and
-              .provisional_requirements == 47 and .positive_deltas == 0 and
+              .required_inventory == 86 and .specified == 41 and
+              .provisional_requirements == 45 and .positive_deltas == 0 and
               .metric_gate == "pass" and .parity_claim == "blocked"' \
               "$TMPDIR/report.jsonl" >/dev/null
             touch "$out"
