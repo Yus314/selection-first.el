@@ -232,7 +232,9 @@ Inner and whole bounds are intentionally identical. Decimal, exponent, radix,
 plus-sign, apostrophe/comma separator, non-ASCII-digit, and ASCII
 identifier-adjacent forms are rejected instead of partially selected. This
 lexical boundary is mode-independent rather than inherited from a major mode's
-syntax table. The directed cursor may be inside the
+syntax table. Period, comma, and apostrophe are numeric continuation only when
+they bridge ASCII digits, so `12.3` and `1,000` reject while `12. Next` and
+`12, next` select `12`. The directed cursor may be inside the
 token or at its half-open end, and only count 1 is valid.
 
 Bounds are read in the snapshot owner buffer after tick and narrowing

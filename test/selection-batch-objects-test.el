@@ -61,7 +61,12 @@
   (selection-batch-objects-test--with "value = -120;" '((id 11 11)) 'id
     (should (equal '((id 9 13))
                    (selection-batch-objects-test--ranges
-                    (selection-batch-object-select snapshot 'number t))))))
+                    (selection-batch-object-select snapshot 'number t)))))
+  (dolist (text '("12, next" "12. Next"))
+    (selection-batch-objects-test--with text '((id 2 2)) 'id
+      (should (equal '((id 1 3))
+                     (selection-batch-objects-test--ranges
+                      (selection-batch-object-select snapshot 'number t)))))))
 
 (ert-deftest selection-batch-object-number-v1-boundaries-and-identical-inner-whole ()
   (dolist (cursor '(1 2 3 4))
@@ -260,6 +265,13 @@
              (selection-batch-object-select snapshot 'argument t))))))
 
 (ert-deftest selection-batch-object-argument-rejects-empty-malformed-and-collisions ()
+  ;; Any empty slot invalidates the indexed container, even when the directed
+  ;; cursor is on a different, nonempty neighbor.
+  (dolist (case '(("f(,x)" 4) ("f(x,)" 3) ("f(x,,y)" 6)))
+    (selection-batch-objects-test--with
+        (car case) `((id ,(cadr case) ,(cadr case))) 'id
+      (should-error (selection-batch-object-select snapshot 'argument t)
+                    :type 'user-error)))
   (dolist (case '(("f()" 2) ("f(,x)" 2) ("f(x,,y)" 5)
                   ("f(x,)" 5) ("f(x" 3) ("f([x}, y)" 4)))
     (selection-batch-objects-test--with
@@ -283,6 +295,17 @@
     (narrow-to-region 2 (point-max))
     (should-error (selection-batch-object-select snapshot 'argument t)
                   :type 'user-error)))
+
+(ert-deftest selection-batch-object-argument-ignores-comment-start-separator ()
+  (selection-batch-objects-test--with
+      "f(a; comment, ignored\n b)" '((id 24 24)) 'id
+    (emacs-lisp-mode)
+    ;; Rebuild after installing the owner syntax table.
+    (let ((snapshot (selection-batch-objects-test--snapshot
+                     (current-buffer) '((id 24 24)) 'id)))
+      (should (equal '((id 3 25))
+                     (selection-batch-objects-test--ranges
+                      (selection-batch-object-select snapshot 'argument t)))))))
 
 (ert-deftest selection-batch-object-indent-block-inner-whole-and-blank-inheritance ()
   (let ((text "root\n\n  a\n    deep\n  b\n\nnext\n"))

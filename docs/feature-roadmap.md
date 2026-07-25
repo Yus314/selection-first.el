@@ -10,10 +10,10 @@ Baseline before this tranche: 474 normal ERT tests, 3 minimal smoke tests,
 
 | Object | User task | Exact semantics | Implementation | ERT | Comparator | Human | Candidate key | Blocker |
 |---|---|---|---|---|---|---|---|---|
-| Number | Select the standalone integer at each directed cursor | Portable v1 contract below | Implemented | 480/480 pass | Provisional | Pending | `z n` / `Z n`; extend uses `M-z n` / `M-Z n` | Pinned Kakoune changes a backward number selection to forward; strict mixed-direction parity is not established |
-| Paragraph | Select the containing paragraph | Portable v1 contract below | Implemented | 483/483 pass | Provisional | Pending | `z p` / `Z p`; extend uses `M-z p` / `M-Z p` | Pinned Kakoune normalizes backward direction and exposes inconsistent count-2 inner/whole expansion |
-| Argument | Select the containing argument | Portable v1 contract below | Implemented | 488/488 pass | Provisional | Pending | `z u` / `Z u`; extend uses `M-z u` / `M-Z u` | Mixed-direction and syntax-table equivalence are not certified against pinned Kakoune |
-| Indentation block | Select the containing indentation block | Portable v1 contract below | Implemented | 492/492 pass | Provisional | Pending | `z i` / `Z i`; extend uses `M-z i` / `M-Z i` | Pinned Kakoune ignores count and normalizes backward direction |
+| Number | Select the standalone integer at each directed cursor | Portable v1 contract below | Implemented | 493/493 pass | Provisional | Pending | `z n` / `Z n`; extend uses `M-z n` / `M-Z n` | Pinned Kakoune changes a backward number selection to forward; strict mixed-direction parity is not established |
+| Paragraph | Select the containing paragraph | Portable v1 contract below | Implemented | 493/493 pass | Provisional | Pending | `z p` / `Z p`; extend uses `M-z p` / `M-Z p` | Pinned Kakoune normalizes backward direction and exposes inconsistent count-2 inner/whole expansion |
+| Argument | Select the containing argument | Portable v1 contract below | Implemented | 493/493 pass | Provisional | Pending | `z u` / `Z u`; extend uses `M-z u` / `M-Z u` | Mixed-direction and syntax-table equivalence are not certified against pinned Kakoune |
+| Indentation block | Select the containing indentation block | Portable v1 contract below | Implemented | 493/493 pass | Provisional | Pending | `z i` / `Z i`; extend uses `M-z i` / `M-Z i` | Pinned Kakoune ignores count and normalizes backward direction |
 | Nested object | Split each source selection into contained object results | Pinned semantics investigated below | Deferred; no command admitted | No new ERT | Rejected as a count alias | Pending | None | One-to-many IDs/primary/repeat policy is unresolved; pinned nested indentation is unimplemented |
 
 ## Number object v1
@@ -21,6 +21,9 @@ Baseline before this tranche: 474 normal ERT tests, 3 minimal smoke tests,
 - Token: optional ASCII minus followed by one or more ASCII digits.
 - Decimal points, exponents, radix prefixes, plus signs, digit separators, and
   non-ASCII digits are deferred.
+- Period, comma, and apostrophe count as numeric continuation only when they
+  bridge ASCII digits. Thus `12.3` and `1,000` reject from every fragment, while
+  ordinary prose punctuation in `12. Next` and `12, next` remains a boundary.
 - A token adjacent to an ASCII letter or underscore is rejected independently
   of the active syntax table, so `x12`, `12x`, and `_12` are not number objects.
   Apostrophe/comma-separated forms such as `1'000` and `1,000` are also rejected

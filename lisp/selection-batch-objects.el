@@ -90,19 +90,30 @@ This makes a half-open selection ending at an object behave like point in it."
           (skip-syntax-forward "w_" (point-max))
           (cons beginning (point)))))))
 
+(defun selection-batch--object-number-ascii-digit-p (character)
+  "Return non-nil when CHARACTER is an ASCII decimal digit."
+  (and character (<= ?0 character) (<= character ?9)))
+
 (defun selection-batch--object-number-continuation-p (character)
   "Return non-nil when CHARACTER makes an adjacent v1 integer non-standalone."
   (and character
-       (or (and (<= ?0 character) (<= character ?9))
+       (or (selection-batch--object-number-ascii-digit-p character)
            (and (<= ?A character) (<= character ?Z))
            (and (<= ?a character) (<= character ?z))
-           (memq character '(?_ ?. ?+ ?- 39 44)))))
+           (memq character '(?_ ?+ ?-)))))
 
 (defun selection-batch--object-number-boundary-p (position)
   "Return non-nil when POSITION does not continue a v1 integer token."
   (or (< position (point-min)) (>= position (point-max))
-      (not (selection-batch--object-number-continuation-p
-            (char-after position)))))
+      (let ((character (char-after position)))
+        (if (memq character '(?. 39 44))
+            (not (and (> position (point-min))
+                      (< (1+ position) (point-max))
+                      (selection-batch--object-number-ascii-digit-p
+                       (char-before position))
+                      (selection-batch--object-number-ascii-digit-p
+                       (char-after (1+ position)))))
+          (not (selection-batch--object-number-continuation-p character))))))
 
 (defun selection-batch--object-number-bounds (cursor count)
   "Return standalone signed-integer bounds around CURSOR for v1 COUNT."
@@ -214,8 +225,14 @@ ignored.  Mismatched or unclosed structural delimiters reject the operation."
       (while (re-search-forward "[][(){};,]" nil t)
         (let* ((position (1- (point)))
                (character (char-after position))
-               (state (save-excursion (syntax-ppss position))))
-          (unless (or (nth 3 state) (nth 4 state))
+               (state (save-excursion (syntax-ppss position)))
+               (after-state
+                (and (<= (1+ position) (point-max))
+                     (save-excursion (syntax-ppss (1+ position))))))
+          (unless (or (nth 3 state) (nth 4 state)
+                      ;; The punctuation itself may open a syntax-table
+                      ;; comment even though STATE describes text before it.
+                      (and after-state (nth 4 after-state)))
             (cond
              ((assq character closing)
               (push (list :opening position :open character
@@ -228,9 +245,19 @@ ignored.  Mismatched or unclosed structural delimiters reject the operation."
                 (user-error "Malformed argument container"))
               (let ((frame (pop stack)))
                 (setq frame (plist-put frame :closing position))
-                (setq frame
-                      (plist-put frame :separators
-                                 (nreverse (plist-get frame :separators))))
+                (let* ((separators
+                        (nreverse (plist-get frame :separators)))
+                       (beginning (1+ (plist-get frame :opening))))
+                  ;; Validate every slot once, not merely whichever slot a
+                  ;; later cursor happens to choose.
+                  (dolist (end (append separators (list position)))
+                    (let ((trimmed
+                           (selection-batch--object-argument-trim
+                            beginning end)))
+                      (when (= (car trimmed) (cdr trimmed))
+                        (user-error "Empty argument in container")))
+                    (setq beginning (1+ end)))
+                  (setq frame (plist-put frame :separators separators)))
                 (push frame containers)))
              ((memq character '(?, ?\;))
               (when stack
