@@ -11,7 +11,7 @@ Baseline before this tranche: 474 normal ERT tests, 3 minimal smoke tests,
 | Object | User task | Exact semantics | Implementation | ERT | Comparator | Human | Candidate key | Blocker |
 |---|---|---|---|---|---|---|---|---|
 | Number | Select the standalone integer at each directed cursor | Portable v1 contract below | Implemented | 480/480 pass | Provisional | Pending | `z n` / `Z n`; extend uses `M-z n` / `M-Z n` | Pinned Kakoune changes a backward number selection to forward; strict mixed-direction parity is not established |
-| Paragraph | Select the containing paragraph | Not frozen | Planned | Not started | Provisional | Pending | `p` suffix candidate | Boundary and separator policy not probed |
+| Paragraph | Select the containing paragraph | Portable v1 contract below | Implemented | 483/483 pass | Provisional | Pending | `z p` / `Z p`; extend uses `M-z p` / `M-Z p` | Pinned Kakoune normalizes backward direction and exposes inconsistent count-2 inner/whole expansion |
 | Argument | Select the containing argument | Not frozen | Planned | Not started | Provisional | Pending | `u` suffix candidate | Parser and separator ownership not probed |
 | Indentation block | Select the containing indentation block | Not frozen | Planned | Not started | Provisional | Pending | `i` suffix candidate | Tabs, blanks, and enclosing-level policy not probed |
 | Nested object | Select nested/enclosing object results | Disposition not frozen | Investigation required | Not started | Provisional | Pending | None | May be redundant with existing positive-count enclosing objects |
@@ -46,3 +46,27 @@ provisional: pinned revision
 `1.5,1.3` selection also became forward `1.3,1.6`. selection-first intentionally
 preserves backward direction, so no strict mixed-direction comparator record was
 promoted.
+
+## Paragraph object v1
+
+- A paragraph is a maximal run of lines that are not completely empty. A line
+  containing spaces or tabs remains paragraph content.
+- Inner bounds include all content-line newlines but no following empty-line
+  separators. Whole bounds additionally include the following separator run.
+- The first newline in a separator run remains the previous paragraph's
+  half-open boundary; the last separator newline selects the next paragraph.
+  A singleton prefers the previous paragraph unless it begins at BOF, where it
+  selects the following paragraph. Interior separator positions are rejected
+  as ambiguous.
+- BOF, EOF, narrowing, mixed directions, non-first primary, collisions,
+  selection history, and position-free repeat use the shared object invariants.
+- Only count 1 is supported; paragraphs are not treated as nested objects.
+
+Suffix `p` is allocated because it is free in the closed object grammar and both
+selection-first and pinned Kakoune reach paragraph selection in two events.
+Disposable pinned probes on `aa\nbb\n\n\nccc\n\ndd\n` confirmed matching inner
+and whole byte ranges from ordinary content positions. Certification remains
+provisional because pinned Kakoune rewrites a backward source as forward, while
+selection-first preserves direction; additionally, pinned count 2 left the
+inner range unchanged but extended the whole range. No strict observable was
+ignored to force promotion.

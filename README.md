@@ -82,11 +82,14 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 
 Positive counts use Emacs's existing argument entry before the owned command,
 for example `M-1 M-0 n` (tenth next character) or `M-2 f x` (second following
-`x`). Object suffixes are `w`, `W`, `n`, `"`, `'`, `` ` ``, `(`, `[`, `{`, and `<`;
-positive counts choose enclosing delimiter nesting from innermost outward (word
-and number objects accept only one). Number inner/whole both select a
+`x`). Object suffixes are `w`, `W`, `n`, `p`, `"`, `'`, `` ` ``, `(`, `[`, `{`, and `<`;
+positive counts choose enclosing delimiter nesting from innermost outward (word,
+number, and paragraph objects accept only one). Number inner/whole both select a
 standalone optional-minus ASCII integer; unsupported numeric forms fail rather
-than selecting a partial token. Other command families do not silently acquire count
+than selecting a partial token. Paragraph inner selects a maximal run of
+nonempty lines including its content-line newlines; whole additionally includes
+the following run of empty-line separators. Other command families do not
+silently acquire count
 semantics. Zero, negative,
 and malformed counts are rejected. The argument digits are not new modal
 bindings, and no existing binding was reassigned.

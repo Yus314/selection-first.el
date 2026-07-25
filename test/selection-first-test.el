@@ -4132,5 +4132,34 @@
                     :type 'user-error)
       (should (equal before (selection-first-test--selection-state))))))
 
+(ert-deftest selection-first-paragraph-object-plural-history-repeat-and-failure-contract ()
+  (selection-first-test--with-buffer "aa\nbb\n\n\nccc\n\ndd\n"
+    (selection-first-install-ranges '((a 2 2) (b 11 10)) 'b)
+    (let ((text (buffer-string)) (undo buffer-undo-list))
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (execute-kbd-macro (kbd "Z p")))
+      (should (equal '((a 1 9) (b 14 9))
+                     (selection-first-test--triples)))
+      (should (eq 'b (selection-batch-snapshot-primary-id
+                      (selection-first-current-snapshot))))
+      (should (equal text (buffer-string)))
+      (should (eq undo buffer-undo-list))
+      (selection-first-selection-undo)
+      (should (equal '((a 2 2) (b 11 10))
+                     (selection-first-test--triples)))
+      (selection-first-selection-redo)
+      (should (equal '((a 1 9) (b 14 9))
+                     (selection-first-test--triples))))
+    (selection-first-install-ranges '((next 15 15)) 'next)
+    (selection-first-repeat-object)
+    (should (equal '((0 14 17)) (selection-first-test--triples)))
+    (let ((before (selection-first-test--selection-state))
+          (recipe (copy-sequence selection-first--last-object-recipe)))
+      (should-error (selection-first-select-object 'paragraph t nil 2)
+                    :type 'user-error)
+      (should (equal before (selection-first-test--selection-state)))
+      (should (equal recipe selection-first--last-object-recipe)))))
+
 (provide 'selection-first-test)
 ;;; selection-first-test.el ends here

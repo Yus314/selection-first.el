@@ -14,7 +14,7 @@
 (require 'selection-batch-core)
 
 (defconst selection-batch--object-kinds
-  '(word WORD number double-quote single-quote grave-quote
+  '(word WORD number paragraph double-quote single-quote grave-quote
     parentheses brackets braces angles)
   "Canonical kinds accepted by `selection-batch-object-select'.")
 
@@ -22,7 +22,8 @@
   "Return canonical text-object KIND, or reject it."
   (let ((canonical
          (pcase kind
-           ((or 'word 'WORD 'number 'double-quote 'single-quote 'grave-quote
+           ((or 'word 'WORD 'number 'paragraph
+                'double-quote 'single-quote 'grave-quote
                 'parentheses 'brackets 'braces 'angles) kind)
            ((or 'double-quoted-string 'double-quoted 'double) 'double-quote)
            ((or 'single-quoted-string 'single-quoted 'single) 'single-quote)
@@ -129,6 +130,68 @@ This makes a half-open selection ending at an object behave like point in it."
         (user-error "Point is not on a number object"))
       (cons beginning end))))
 
+(defun selection-batch--object-paragraph-member-p (position)
+  "Return non-nil when POSITION is content in a portable v1 paragraph.
+The newline terminating a nonempty line belongs to that paragraph.  Newlines
+whose preceding character is also a newline are paragraph separators."
+  (let ((character (and (< position (point-max)) (char-after position))))
+    (and character
+         (or (not (eq character ?\n))
+             (and (> position (point-min))
+                  (not (eq (char-before position) ?\n)))))))
+
+(defun selection-batch--object-paragraph-probe (cursor)
+  "Return the paragraph member selected by CURSOR, or nil.
+At a separator run, its first newline remains the preceding paragraph's
+half-open boundary and its last newline selects the following paragraph.
+A singleton run prefers the preceding half-open boundary unless it begins at
+BOF, where there is no preceding paragraph. Interior separator newlines are
+deliberately ambiguous and unsupported."
+  (or (selection-batch--object-probe
+       cursor #'selection-batch--object-paragraph-member-p)
+      (and (< cursor (point-max))
+           (eq (char-after cursor) ?\n)
+           (or (= cursor (point-min))
+               (eq (char-before cursor) ?\n))
+           (< (1+ cursor) (point-max))
+           (not (eq (char-after (1+ cursor)) ?\n))
+           (1+ cursor))))
+
+(defun selection-batch--object-paragraph-bounds (cursor count inner-p)
+  "Return portable paragraph bounds around CURSOR for COUNT and INNER-P.
+Paragraphs are maximal runs of nonempty lines; only completely empty lines are
+separators.  Inner bounds include each content line's terminating newline.
+Whole bounds additionally include the following run of empty-line newlines."
+  (unless (= count 1)
+    (user-error "Paragraph objects do not have nesting counts"))
+  (let ((probe (selection-batch--object-paragraph-probe cursor)))
+    (unless probe (user-error "Point is not on a paragraph object"))
+    (save-excursion
+      (goto-char probe)
+      (let ((beginning (line-beginning-position)) inner-end searching)
+        (setq searching t)
+        (while (and searching (> beginning (point-min)))
+          (goto-char (1- beginning))
+          (if (= (line-beginning-position) (line-end-position))
+              (setq searching nil)
+            (setq beginning (line-beginning-position))))
+        (goto-char probe)
+        (beginning-of-line)
+        (while (and (< (point) (point-max))
+                    (/= (line-beginning-position) (line-end-position)))
+          (setq inner-end (line-end-position))
+          (when (< inner-end (point-max))
+            (setq inner-end (1+ inner-end)))
+          (goto-char inner-end))
+        (unless inner-end (user-error "Point is not on a paragraph object"))
+        (if inner-p
+            (cons beginning inner-end)
+          (let ((whole-end inner-end))
+            (while (and (< whole-end (point-max))
+                        (eq (char-after whole-end) ?\n))
+              (setq whole-end (1+ whole-end)))
+            (cons beginning whole-end)))))))
+
 (defun selection-batch--object-quote-pairs (quote cursor)
   "Return complete QUOTE pairs relevant to CURSOR.
 Quotes escaped by an odd run of backslashes do not delimit.  Syntax-table
@@ -207,12 +270,15 @@ string delimiter.  Signal when CURSOR lies in an unclosed relevant quote."
 
 (defun selection-batch--object-bounds (kind cursor count inner-p)
   "Find KIND bounds at CURSOR and COUNT nesting, applying INNER-P."
-  (if (memq kind '(word WORD number))
-      (if (eq kind 'number)
-          (selection-batch--object-number-bounds cursor count)
-        (unless (= count 1)
-          (user-error "%s objects do not have nesting counts" kind))
-        (selection-batch--object-word-bounds cursor (eq kind 'WORD)))
+  (if (memq kind '(word WORD number paragraph))
+      (pcase kind
+        ('number (selection-batch--object-number-bounds cursor count))
+        ('paragraph
+         (selection-batch--object-paragraph-bounds cursor count inner-p))
+        (_
+         (unless (= count 1)
+           (user-error "%s objects do not have nesting counts" kind))
+         (selection-batch--object-word-bounds cursor (eq kind 'WORD))))
     (let* ((spec (pcase kind
                    ('double-quote '(?\" ?\" quote))
                    ('single-quote '(?' ?' quote))
@@ -245,29 +311,53 @@ string delimiter.  Signal when CURSOR lies in an unclosed relevant quote."
      :anchor anchor :cursor cursor)))
 
 (defun selection-batch--object-reject-collisions (snapshot candidate)
-  "Reject overlapping or duplicate selections in CANDIDATE; return a snapshot."
-  (let ((normalization (selection-batch-normalize candidate 'reject)))
-    (when (plist-get (selection-batch-normalization-diagnostics normalization)
-                     :duplicate-ids)
-      (user-error "Text-object results collide"))
-    ;; Normalization sorts by position.  Object transforms are independent and
-    ;; must retain logical source order, so use it only as a validator.
+  "Reject overlapping or duplicate selections in CANDIDATE; return a snapshot.
+Validation is O(n log n) and never reorders the returned logical SelectionSet."
+  (let ((seen (make-hash-table :test #'equal)) nonempty)
+    (dolist (selection
+             (append (selection-batch-snapshot-selections candidate) nil))
+      (let ((directed (cons (selection-batch-snapshot-selection-anchor selection)
+                            (selection-batch-snapshot-selection-cursor selection))))
+        (when (gethash directed seen)
+          (user-error "Text-object results collide"))
+        (puthash directed t seen))
+      (unless (selection-batch-selection-empty-p selection)
+        (push selection nonempty)))
+    (setq nonempty
+          (sort nonempty
+                (lambda (left right)
+                  (let ((left-beginning
+                         (selection-batch-selection-beginning left))
+                        (right-beginning
+                         (selection-batch-selection-beginning right)))
+                    (or (< left-beginning right-beginning)
+                        (and (= left-beginning right-beginning)
+                             (< (selection-batch-selection-end left)
+                                (selection-batch-selection-end right))))))))
+    (let (active-end)
+      (dolist (selection nonempty)
+        (let ((beginning (selection-batch-selection-beginning selection))
+              (end (selection-batch-selection-end selection)))
+          (when (and active-end (< beginning active-end))
+            (user-error "Overlapping selections are not allowed"))
+          (setq active-end (if active-end (max active-end end) end)))))
     (selection-batch-snapshot-with-selections
      snapshot (selection-batch-snapshot-selections candidate))))
 
 (defun selection-batch-object-select
     (snapshot kind inner-p &optional count extend)
   "Purely select text object KIND for every selection in SNAPSHOT.
-INNER-P excludes delimiters.  COUNT defaults to one and chooses the COUNTth
-containing delimiter pair from innermost outward; words only accept one.
+INNER-P excludes delimiters or trailing paragraph separators. COUNT defaults to
+one and chooses the COUNTth containing delimiter pair from innermost outward;
+word, number, and paragraph objects only accept one.
 Without EXTEND, each object replaces its source while retaining source ID and
 direction.  With EXTEND, the source anchor is retained and its cursor moves to
 the direction-appropriate object edge.  Plural results are computed
 independently and rejected if they overlap or collide.
 
-Canonical KIND values are `word', `WORD', `number', `double-quote',
-`single-quote', `grave-quote', `parentheses', `brackets', `braces', and
-`angles'.  Delimiter
+Canonical KIND values are `word', `WORD', `number', `paragraph',
+`double-quote', `single-quote', `grave-quote', `parentheses', `brackets',
+`braces', and `angles'.  Delimiter
 matching is conservative and syntax-table based, except angle brackets use an
 explicit balanced-pair scan.  The function reads but never modifies the source
 buffer and never installs selection state."

@@ -124,6 +124,86 @@
           (should (equal '((id 4 6))
                          (selection-batch-objects-test--ranges result))))))))
 
+(ert-deftest selection-batch-object-paragraph-inner-whole-and-boundaries ()
+  (let ((text "aa\nbb\n\n\nccc\n\ndd\n"))
+    (dolist (cursor '(1 2 3 4 5 6 7))
+      (selection-batch-objects-test--with text `((id ,cursor ,cursor)) 'id
+        (should (equal '((id 1 7))
+                       (selection-batch-objects-test--ranges
+                        (selection-batch-object-select snapshot 'paragraph t))))
+        (should (equal '((id 1 9))
+                       (selection-batch-objects-test--ranges
+                        (selection-batch-object-select snapshot 'paragraph nil))))))
+    (selection-batch-objects-test--with text '((id 8 8)) 'id
+      (should (equal '((id 9 13))
+                     (selection-batch-objects-test--ranges
+                      (selection-batch-object-select snapshot 'paragraph t)))))
+    (selection-batch-objects-test--with text '((id 10 10)) 'id
+      (should (equal '((id 9 13))
+                     (selection-batch-objects-test--ranges
+                      (selection-batch-object-select snapshot 'paragraph t))))
+      (should (equal '((id 9 14))
+                     (selection-batch-objects-test--ranges
+                      (selection-batch-object-select snapshot 'paragraph nil)))))
+    (selection-batch-objects-test--with text '((id 15 15)) 'id
+      (should (equal '((id 14 17))
+                     (selection-batch-objects-test--ranges
+                      (selection-batch-object-select snapshot 'paragraph t))))
+      (should (equal '((id 14 17))
+                     (selection-batch-objects-test--ranges
+                      (selection-batch-object-select snapshot 'paragraph nil))))))
+  ;; Spaces and tabs do not silently become paragraph separators.
+  (selection-batch-objects-test--with "aa\n \t\n\nbb\n" '((id 5 5)) 'id
+    (should (equal '((id 1 7))
+                   (selection-batch-objects-test--ranges
+                    (selection-batch-object-select snapshot 'paragraph t))))
+    (should (equal '((id 1 8))
+                   (selection-batch-objects-test--ranges
+                    (selection-batch-object-select snapshot 'paragraph nil)))))
+
+  ;; A singleton separator is both first and last; previous half-open boundary
+  ;; precedence keeps it attached to the previous paragraph.
+  (selection-batch-objects-test--with "aa\n\nbb" '((id 4 4)) 'id
+    (should (equal '((id 1 4))
+                   (selection-batch-objects-test--ranges
+                    (selection-batch-object-select snapshot 'paragraph t))))
+    (should (equal '((id 1 5))
+                   (selection-batch-objects-test--ranges
+                    (selection-batch-object-select snapshot 'paragraph nil)))))
+  ;; At BOF there is no previous paragraph, so a leading singleton separator
+  ;; selects the following paragraph, including when BOF is a narrowing edge.
+  (selection-batch-objects-test--with "\naa" '((id 1 1)) 'id
+    (should (equal '((id 2 4))
+                   (selection-batch-objects-test--ranges
+                    (selection-batch-object-select snapshot 'paragraph t)))))
+  (with-temp-buffer
+    (insert "xx\naa")
+    (narrow-to-region 3 6)
+    (let ((snapshot (selection-batch-objects-test--snapshot
+                     (current-buffer) '((id 3 3)) 'id)))
+      (should (equal '((id 4 6))
+                     (selection-batch-objects-test--ranges
+                      (selection-batch-object-select snapshot 'paragraph t)))))))
+
+(ert-deftest selection-batch-object-paragraph-plural-and-failures-are-atomic ()
+  (selection-batch-objects-test--with
+      "aa\nbb\n\nccc\n" '((second 12 10) (first 2 2)) 'second
+    (let ((result (selection-batch-object-select snapshot 'paragraph t)))
+      (should (equal '((second 12 8) (first 1 7))
+                     (selection-batch-objects-test--ranges result)))
+      (should (eq 'second (selection-batch-snapshot-primary-id result)))))
+  (selection-batch-objects-test--with "aa\nbb\n" '((a 2 2) (b 5 5)) 'b
+    (let ((text (buffer-string)) (undo buffer-undo-list))
+      (should-error (selection-batch-object-select snapshot 'paragraph t)
+                    :type 'user-error)
+      (should (equal text (buffer-string)))
+      (should (eq undo buffer-undo-list))))
+  (selection-batch-objects-test--with "aa\n\n\n\nbb\n" '((id 5 5)) 'id
+    (should-error (selection-batch-object-select snapshot 'paragraph t)
+                  :type 'user-error)
+    (should-error (selection-batch-object-select snapshot 'paragraph t 2)
+                  :type 'user-error)))
+
 (ert-deftest selection-batch-object-quotes-handle-odd-even-backslash-parity ()
   ;; The first interior quote has one backslash and is escaped.
   (selection-batch-objects-test--with "\"a \\\" b\" tail" '((id 7 7)) 'id

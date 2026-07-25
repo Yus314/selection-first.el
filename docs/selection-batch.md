@@ -243,6 +243,30 @@ register, kill ring, or text undo state; frontend selection history and
 position-free object repeat use the same transactional machinery as every
 other built-in object.
 
+## Paragraph object
+
+Portable v1 treats a paragraph as a maximal run of completely nonempty lines;
+a line containing spaces or tabs is content, while only a zero-length line is a
+separator. Inner `z p` bounds include every content line and its terminating
+newline. Whole `Z p` additionally includes the following run of empty-line
+newlines, so the object remains position-free and deterministic at BOF, EOF,
+and under narrowing. Only count 1 is accepted.
+
+At a separator run, the first separator newline remains reachable as the prior
+paragraph's half-open boundary and the last separator newline selects the next
+paragraph. A singleton separator prefers the prior paragraph unless it starts
+at BOF, where it selects the following paragraph. An interior separator newline
+with neither role is rejected as ambiguous. Results retain source IDs, logical
+order, direction, and primary, and collision rejection occurs before
+installation. The implementation scans
+only the containing paragraph and adjacent separator run and creates no text or
+register side effects.
+
+Pinned Kakoune also uses a two-event `p` object suffix, but its object operation
+normalizes a backward source to a forward result, and count behavior differs
+between inner and whole probes. The strict command-golf requirement therefore
+remains provisional rather than weakening direction or count observables.
+
 ## Tests
 
 Run the source gates with:

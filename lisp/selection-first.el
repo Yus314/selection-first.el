@@ -2258,6 +2258,7 @@ invoke or replay `self-insert-command'."
 
 (defconst selection-first--object-suffixes
   '(("w" word "word") ("W" WORD "WORD") ("n" number "number")
+    ("p" paragraph "paragraph")
     ("\"" double-quote "double quotes") ("'" single-quote "single quotes")
     ("`" grave-quote "grave quotes") ("(" parentheses "parentheses")
     ("[" brackets "brackets") ("{" braces "braces") ("<" angles "angles"))
