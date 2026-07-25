@@ -75,6 +75,17 @@ from `ab\n`, pinned Kakoune `c X <esc> l .` yields `XbX\n` at `1.4,1.4`, while
 selection-first's typed change repeat yields `XX\n`.  No parity is claimed for
 that mismatch.
 
+The base `interactive-insert-before` and `interactive-insert-after` requirements
+also remain provisional after real plural mixed-direction probes with the
+multichar Unicode payload `Xλ`.  Both editors insert at the same normalized
+before/after boundaries, produce identical bytes, preserve primary and
+registers, and restore the fixture with one undo.  Their post-Escape selection
+contracts differ: selection-first exposes empty boundary carets, whereas pinned
+Kakoune `i` retains the original non-empty selections and `a` retains ranges
+spanning the original selections plus inserted text.  Selection, selected text,
+and direction were not ignored merely to promote these base operations; a true
+empty-caret fixture is unavailable in Kakoune's inclusive selection model.
+
 Task 11 deliberately supports counts only for character move/extend and
 find/till.  These are the families for which promoted count fixtures demonstrate
 value; word, logical-line, primary rotation, occurrence gathering, and all

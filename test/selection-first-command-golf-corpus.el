@@ -44,6 +44,8 @@
            ('capitalize "Pinned Kakoune exposes lower, upper, and swap case but no direct reviewed capitalize command; no comparator sequence is approved")
            ('duplicate-selections "Exact duplicate ranges are forbidden by the selection-first SelectionSet invariant, so this inventory item needs a reviewed semantic projection before it can be executable")
            ('merge-overlapping "Kakoune normalizes non-identical overlapping selections during fixture installation, while its duplicate command creates exact duplicates forbidden by selection-first invariants; no equivalent executable initial state is proved")
+           ('interactive-insert-before "Real plural mixed-direction probes produce identical bytes and one-step undo, but selection-first exits typing at empty boundary carets while pinned Kakoune retains the original non-empty selections with backward direction")
+           ('interactive-insert-after "Real plural mixed-direction probes produce identical bytes and one-step undo, but selection-first exits typing at empty boundary carets while pinned Kakoune retains ranges spanning the original selections and inserted text")
            ('repeat-change "Pinned Kakoune c X <esc> l . produces buffer XbX and selection 1.4,1.4 from ab\\n, while selection-first changes both targets to produce XX\\n; typed-change parity is therefore not established")
            ('object-repeat "Pinned Kakoune documents <a-.> for object/find repeat, but its dummy-UI execute-keys transport times out for both an object selection and the documented fl<a-.> find sequence; no executable oracle is available through the pinned runner")
            (_ "Not yet a task-specific executable specification; release-blocking inventory item"))))
