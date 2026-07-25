@@ -70,3 +70,27 @@ provisional because pinned Kakoune rewrites a backward source as forward, while
 selection-first preserves direction; additionally, pinned count 2 left the
 inner range unchanged but extended the whole range. No strict observable was
 ignored to force promotion.
+
+## Input-method committed-text spike
+
+Disposition: **blocked; keep the closed adapter unchanged**.
+
+A disposable Emacs 31 probe confirmed that `input-method-function` participates
+in `read-key-sequence-vector`, whereas `read-event` bypasses that translation.
+The supported event-list path can deliver committed characters individually,
+which the existing `self-insert-command` remap already handles inside one typing
+episode. It does not expose the original multi-character commit boundary, so it
+cannot prove one immutable edit plan per IME commit.
+
+A synthetic input method returning one string event produced a key vector such
+as `["日🙂"]`, but neither the batch map nor an attempted `[t]` default binding
+resolved that string event to a command. Adopting the attempted catch-all would
+therefore leave the real command loop unsupported while also widening the closed
+key boundary. The experiment and its failing test were removed rather than
+shipping an unproven adapter.
+
+`selection-first-batch-insert-string` remains the explicit atomic boundary for
+an integration that already owns committed text. Automatic IME/preedit support
+should be reopened only when an input method exposes a reliable committed-text
+callback (including cancel/failure semantics) that can call this boundary once
+without replaying arbitrary commands. Preedit mirroring remains out of scope.
