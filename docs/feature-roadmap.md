@@ -15,6 +15,18 @@ Baseline before this tranche: 474 normal ERT tests, 3 minimal smoke tests,
 | Argument | Select the containing argument | Portable v1 contract below | Implemented | 493/493 pass | Provisional | Pending | `z u` / `Z u`; extend uses `M-z u` / `M-Z u` | Mixed-direction and syntax-table equivalence are not certified against pinned Kakoune |
 | Indentation block | Select the containing indentation block | Portable v1 contract below | Implemented | 493/493 pass | Provisional | Pending | `z i` / `Z i`; extend uses `M-z i` / `M-Z i` | Pinned Kakoune ignores count and normalizes backward direction |
 | Regexp-search motion | Search independently from every directed cursor; replace or extend | No wrap; positive count; atomic missing/empty/collision rejection; source direction/anchor and primary preservation | Implemented | Focused backend/frontend ERT pass | Provisional | Pending | `/`, `M-/`, `C-/`, `C-M-/`; repeat `M-r` | Pinned Kakoune wraps and merges, and its forward start/extend rules differ; strict parity is not claimed |
+| Counted word motion | Move or extend every directed cursor to an Emacs word boundary | Positive count; owner syntax/narrowing; atomic boundary/staleness/collision rejection; source order/ID/primary preservation | Implemented | Focused frontend ERT pass | Not evaluated | Pending | `b`, `w`, `B`, `W` | No comparator or human qualification has been performed |
+
+### Counted word motion admission
+
+**Implemented:** `b`/`w` replace from each old cursor and `B`/`W` retain each
+source anchor. All four commands accept the existing positive numeric-prefix
+route, evaluate the immutable snapshot in its owner buffer, and reject missing
+counted boundaries, stale tick or narrowing, and colliding results atomically.
+
+**Comparator:** not evaluated. This tranche makes no Kakoune parity claim.
+
+**Human:** pending. No dogfood or independent qualification is claimed.
 
 ### Regexp-search motion admission
 

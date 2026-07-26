@@ -30,7 +30,8 @@ The implemented DVP-oriented normal grammar is intentionally small:
 | move | `t` / `s` | move each cursor to the previous / next logical line |
 | extend | `D` / `N` | extend cursor backward / forward |
 | extend | `T` / `S` | extend cursor to the previous / next logical line |
-| move | `b` / `w` | select to previous / next word boundary |
+| move | `b` / `w` | select to the counted previous / next word boundary |
+| extend | `B` / `W` | retain anchors and extend to the counted previous / next word boundary |
 | direction | `;` | reverse anchor and cursor |
 | primary | `]` / `[` | rotate to next / previous ordered primary, with wrap |
 | gather | `SPC n` / `SPC p` | add next / previous unselected equal occurrence |
@@ -62,6 +63,14 @@ inserting whitespace; moving on to a longer line restores the stored goal.
 Lowercase motion installs empty carets. If two plural cursors would clamp to the
 same target, or uppercase extension would create overlapping linear ranges, the
 whole command is rejected without changing the selection set.
+
+Word motion accepts only positive counts through the normal numeric-prefix
+route. Lowercase `b`/`w` replaces each source with a directed range from its old
+cursor to the counted Emacs word boundary; uppercase `B`/`W` retains the source
+anchor. The immutable snapshot is evaluated in its owner buffer with that
+buffer's syntax table and narrowing. Missing boundaries, stale context, and
+duplicate or overlapping results reject the entire transform rather than
+partially moving or merging selections.
 
 Incremental same-text gather keeps the existing set and adds one unselected
 literal occurrence with `SPC n` or `SPC p`. The added occurrence becomes primary,

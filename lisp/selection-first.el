@@ -962,37 +962,71 @@ When EXTEND is non-nil retain each anchor; otherwise select the adjacent char."
   (selection-first--apply-transform #'selection-first--char-motion -1 t
                                     (selection-first--normalize-count count)))
 
-(defun selection-first--word-target (cursor direction)
-  "Return word boundary from CURSOR in DIRECTION."
+(defun selection-first--word-target (cursor direction count)
+  "Return the COUNTth word boundary from CURSOR in DIRECTION."
   (save-excursion
     (goto-char cursor)
     (condition-case nil
-        (if (> direction 0) (forward-word 1) (backward-word 1))
+        (unless (if (> direction 0)
+                    (forward-word count)
+                  (backward-word count))
+          (user-error "Selection motion reached buffer boundary"))
       ((beginning-of-buffer end-of-buffer)
        (user-error "Selection motion reached buffer boundary")))
     (point)))
 
-(defun selection-first--word-motion (snapshot direction)
-  "Move every SNAPSHOT selection to a word in DIRECTION."
+(defun selection-first--word-motion (snapshot direction extend &optional count)
+  "Move every SNAPSHOT cursor COUNT word boundaries in DIRECTION.
+When EXTEND is non-nil retain each source anchor; otherwise start a new
+directed range at its old cursor."
+  (setq count (selection-first--normalize-count count))
+  (selection-batch--assert-readable-snapshot-context snapshot)
   (with-current-buffer (selection-batch-snapshot-buffer snapshot)
-    (selection-first--map-selections
-     snapshot
-     (lambda (selection)
-       (let* ((cursor (selection-batch-snapshot-selection-cursor selection))
-              (target (selection-first--word-target cursor direction)))
-         (selection-batch-snapshot-selection-create
-          :id (selection-batch-snapshot-selection-id selection)
-          :anchor cursor :cursor target))))))
+    (let* ((candidate
+            (selection-first--map-selections
+             snapshot
+             (lambda (selection)
+               (let* ((cursor
+                       (selection-batch-snapshot-selection-cursor selection))
+                      (target
+                       (selection-first--word-target cursor direction count)))
+                 (selection-batch-snapshot-selection-create
+                  :id (selection-batch-snapshot-selection-id selection)
+                  :anchor
+                  (if extend
+                      (selection-batch-snapshot-selection-anchor selection)
+                    cursor)
+                  :cursor target)))))
+           (normalization (selection-batch-normalize candidate 'reject)))
+      (when (plist-get
+             (selection-batch-normalization-diagnostics normalization)
+             :duplicate-ids)
+        (user-error "Word motion would create duplicate selections"))
+      (selection-batch-normalization-snapshot normalization))))
 
-(defun selection-first-forward-word ()
-  "Select forward to the next word boundary for every selection."
-  (interactive)
-  (selection-first--apply-transform #'selection-first--word-motion 1))
+(defun selection-first-forward-word (&optional count)
+  "Select to the COUNTth next word boundary for every selection."
+  (interactive "p")
+  (selection-first--apply-transform #'selection-first--word-motion 1 nil
+                                    (selection-first--normalize-count count)))
 
-(defun selection-first-backward-word ()
-  "Select backward to the previous word boundary for every selection."
-  (interactive)
-  (selection-first--apply-transform #'selection-first--word-motion -1))
+(defun selection-first-backward-word (&optional count)
+  "Select to the COUNTth previous word boundary for every selection."
+  (interactive "p")
+  (selection-first--apply-transform #'selection-first--word-motion -1 nil
+                                    (selection-first--normalize-count count)))
+
+(defun selection-first-forward-word-extend (&optional count)
+  "Extend every selection cursor to its COUNTth next word boundary."
+  (interactive "p")
+  (selection-first--apply-transform #'selection-first--word-motion 1 t
+                                    (selection-first--normalize-count count)))
+
+(defun selection-first-backward-word-extend (&optional count)
+  "Extend every selection cursor to its COUNTth previous word boundary."
+  (interactive "p")
+  (selection-first--apply-transform #'selection-first--word-motion -1 t
+                                    (selection-first--normalize-count count)))
 
 (defun selection-first--cursor-column (selection)
   "Return the display column of SELECTION's directed cursor character."
@@ -2517,6 +2551,8 @@ post-install publication hook fails."
     ("S" selection-first-next-line-extend "Extend" "Extend to next logical line")
     ("b" selection-first-backward-word "Move" "Select to previous word boundary")
     ("w" selection-first-forward-word "Move" "Select to next word boundary")
+    ("B" selection-first-backward-word-extend "Extend" "Extend to previous word boundary")
+    ("W" selection-first-forward-word-extend "Extend" "Extend to next word boundary")
     ("h" selection-first-line-beginning "Move" "Select to logical line beginning")
     ("H" selection-first-line-beginning-extend "Extend" "Extend to logical line beginning")
     ("e" selection-first-line-end "Move" "Select to logical line end")

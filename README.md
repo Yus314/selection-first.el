@@ -46,7 +46,7 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `M-r` | repeat the exact last successful regexp search |
 | `t` / `s` | move each cursor to previous / next logical line |
 | `D` / `N`, `T` / `S` | extend character / line selections |
-| `b` / `w` | previous / next word boundary |
+| `b` / `w`, `B` / `W` | previous / next word boundary, move/extend |
 | `h` / `e`, `H` / `E` | select / extend to logical line beginning / end |
 | `v` / `V` | whole logical line excluding / including its newline |
 | `z` / `Z` + object suffix | replace with the inner / whole text object |
@@ -82,6 +82,13 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `q` | collapse to the primary native region |
 | `:` / `M-x` | execute one native key sequence / command |
 | `?` | display the canonical grammar |
+
+Positive numeric prefixes apply to the word family: `b` and `w` start a new
+directed range at each old cursor and select to the counted previous or next
+Emacs word boundary; `B` and `W` retain each anchor and extend its cursor to that
+boundary. Motions use the owner buffer's syntax table and accessible narrowing,
+and reject the complete set if any source cannot reach its requested boundary
+or if results collide.
 
 Positive counts use Emacs's existing argument entry before the owned command,
 for example `M-1 M-0 n` (tenth next character) or `M-2 f x` (second following
