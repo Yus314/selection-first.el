@@ -1376,6 +1376,77 @@ when any source has no target or results collide."
         (user-error "Character find would create duplicate selections"))
       (selection-batch-normalization-snapshot normalization))))
 
+(defun selection-batch-transform-search-regexp
+    (snapshot regexp direction extend &optional count regexp-repeat-p)
+  "Search REGEXP from every directed cursor in SNAPSHOT without wrapping.
+DIRECTION is `forward' or `backward'.  Replace results retain each source ID
+and direction and select the matched range.  When EXTEND is non-nil, retain
+each source anchor and move its cursor to the directional far edge.  COUNT
+defaults to one.  When REGEXP-REPEAT-P is non-nil, begin after the normalized
+current range in DIRECTION rather than at its directed cursor, preventing the
+current match from being selected again.  Reject zero-width, missing,
+duplicate, or overlapping output atomically."
+  (unless (stringp regexp)
+    (signal 'wrong-type-argument (list 'stringp regexp)))
+  (unless (memq direction '(forward backward))
+    (user-error "Unknown regexp search direction: %S" direction))
+  (setq count (or count 1))
+  (unless (and (integerp count) (> count 0))
+    (user-error "Regexp search count must be a positive integer"))
+  (selection-batch--assert-readable-snapshot-context snapshot)
+  (with-current-buffer (selection-batch-snapshot-buffer snapshot)
+    (let* ((candidate
+            (selection-batch--map-transform
+             snapshot
+             (lambda (selection)
+               (let ((cursor
+                      (if regexp-repeat-p
+                          (if (eq direction 'forward)
+                              (selection-batch-selection-end selection)
+                            (selection-batch-selection-beginning selection))
+                        (selection-batch-selection-cursor selection)))
+                     beginning end)
+                 (save-excursion
+                   (if (eq direction 'forward)
+                       (progn
+                         (goto-char cursor)
+                         (dotimes (_ count)
+                           (unless (re-search-forward regexp nil t)
+                             (user-error
+                              "Regexp was not found forward from every selection"))
+                           (setq beginning (match-beginning 0)
+                                 end (match-end 0))
+                           (when (= beginning end)
+                             (user-error
+                              "Regexp search matched an empty range"))))
+                     (goto-char cursor)
+                     (dotimes (_ count)
+                       (unless (re-search-backward regexp nil t)
+                         (user-error
+                          "Regexp was not found backward from every selection"))
+                       (setq beginning (match-beginning 0)
+                             end (match-end 0))
+                       (when (= beginning end)
+                         (user-error
+                          "Regexp search matched an empty range")))))
+                 (selection-batch-snapshot-selection-create
+                  :id (selection-batch-snapshot-selection-id selection)
+                  :anchor
+                  (if extend
+                      (selection-batch-snapshot-selection-anchor selection)
+                    (if (selection-batch-selection-forward-p selection)
+                        beginning end))
+                  :cursor
+                  (if extend
+                      (if (eq direction 'forward) end beginning)
+                    (if (selection-batch-selection-forward-p selection)
+                        end beginning)))))))
+           (normalization (selection-batch-normalize candidate 'reject)))
+      (when (plist-get (selection-batch-normalization-diagnostics normalization)
+                       :duplicate-ids)
+        (user-error "Regexp search would create duplicate selections"))
+      (selection-batch-normalization-snapshot normalization))))
+
 (defun selection-batch-transform-line-boundary (snapshot boundary extend)
   "Move each SNAPSHOT cursor to logical line BOUNDARY.
 BOUNDARY is `beginning' or `end'.  Retain anchors when EXTEND is non-nil;

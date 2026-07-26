@@ -353,6 +353,40 @@ ERT, warning-as-error byte compilation, a minimal load smoke, package building,
 and the opt-in benchmark are independent gates. They use synthetic buffers and
 do not read the user's Emacs configuration.
 
+## Regexp-search motion contract
+
+Regexp search is a pure snapshot-to-snapshot transform, separate from
+gather/select-regexp and character find.  It searches independently from every
+directed cursor, does not wrap, rejects empty matches and partial failure, and
+passes the complete result through the ordinary duplicate/overlap rejection
+path.  Backward count is the actual nth result of repeated
+`re-search-backward` calls from each cursor; it neither materializes the buffer
+prefix nor rejects an unselected earlier zero-width alternative.  Replace
+preserves IDs, logical order, primary identity, and each source
+direction.  Extend retains each source anchor and moves only its cursor to the
+directional far match edge.  Reads occur only in the snapshot owner after tick
+and narrowing validation.  The frontend publishes a position-free
+regexp/direction/extend/count recipe only after installation succeeds, and
+prompt, direct publication, repeat publication, and view failures compensate
+selection history, redo, recipe, text, undo, register, native projection, and
+session state.
+
+Initial search begins at each directed cursor.  Repeat has an explicit
+position-free progression rule: forward repeat begins at the normalized end of
+the current selection and backward repeat begins at its normalized beginning.
+The recipe still contains only regexp, direction, extend mode, and count; the
+executor supplies repeat mode.  Preserved source direction therefore cannot
+make `M-r` recapture the current selected range, and count advances from beyond
+that range.
+
+Admission status: **Implemented** in the source and ERT suite; **Comparator:
+provisional**; **Human: pending**.  The pinned Kakoune source starts forward
+search after the inclusive selection maximum, permits wrapping, and
+sorts/merges overlapping results; its extend operation merges ranges.  This v1
+instead starts at the half-open directed cursor boundary, forbids wrapping and
+all merging, and preserves direction/anchor guarantees, so strict parity is not
+claimed.
+
 ## Opt-in benchmark
 
 The ordinary runner remains the quick ERT allowlist. Run the performance fixture

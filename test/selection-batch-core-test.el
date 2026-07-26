@@ -1134,5 +1134,197 @@
          (apply #'selection-batch-transform-find-character snapshot arguments)
          :type 'user-error)))))
 
+(ert-deftest selection-batch-regexp-search-forward-backward-replace-extend-count ()
+  (selection-batch-test--with-buffer "aa 11 bb 22 cc 33"
+    (let ((source (selection-batch-test--snapshot
+                   (current-buffer) '((a 1 2) (b 7 7)) 'b)))
+      (should
+       (equal '((a 10 12) (b 16 18))
+              (selection-batch-test--triples
+               (selection-batch-transform-search-regexp
+                source "[0-9]+" 'forward nil 2)))))
+    (let ((source (selection-batch-test--snapshot
+                   (current-buffer) '((a 18 18)) 'a)))
+      (should
+       (equal '((a 18 16))
+              (selection-batch-test--triples
+               (selection-batch-transform-search-regexp
+                source "[0-9]+" 'backward t 2)))))))
+
+(ert-deftest selection-batch-regexp-search-preserves-replace-direction-and-primary ()
+  (selection-batch-test--with-buffer "aa 11 bb 22"
+    (let* ((source (selection-batch-test--snapshot
+                    (current-buffer) '((forward 1 2) (backward 12 10)) 'backward))
+           (result (selection-batch-transform-search-regexp
+                    source "[0-9]+" 'forward nil 1)))
+      (should (equal '((forward 4 6) (backward 12 10))
+                     (selection-batch-test--triples result)))
+      (should (eq 'backward (selection-batch-snapshot-primary-id result))))))
+
+(ert-deftest selection-batch-regexp-search-rejects-zero-width-missing-collision-and-stale ()
+  (selection-batch-test--with-buffer "a 11 b 22"
+    (let ((source (selection-batch-test--snapshot
+                   (current-buffer) '((a 1 1) (b 3 3)) 'b)))
+      (dolist (regexp '("\\_<" "z+"))
+        (should-error
+         (selection-batch-transform-search-regexp
+          source regexp 'forward nil 1)
+         :type 'user-error))
+      (should-error
+       (selection-batch-transform-search-regexp
+        source "[0-9]+" 'forward nil 1)
+       :type 'user-error))
+    (let ((stale (selection-batch-test--snapshot
+                  (current-buffer) '((a 1 1)) 'a)))
+      (goto-char (point-max))
+      (insert "!")
+      (should-error
+       (selection-batch-transform-search-regexp
+       stale "[0-9]+" 'forward nil 1)
+       :type 'user-error))))
+
+(ert-deftest selection-batch-regexp-search-backward-uses-native-repeated-search ()
+  (selection-batch-test--with-buffer "aaa"
+    (let ((source (selection-batch-test--snapshot
+                   (current-buffer) '((a 4 4)) 'a)))
+      (should
+       (equal '((a 3 4))
+              (selection-batch-test--triples
+               (selection-batch-transform-search-regexp
+                source "a+" 'backward nil 1))))
+      (should
+       (equal '((a 2 3))
+              (selection-batch-test--triples
+               (selection-batch-transform-search-regexp
+                source "a+" 'backward nil 2))))))
+  (selection-batch-test--with-buffer "ababa"
+    (let ((source (selection-batch-test--snapshot
+                   (current-buffer) '((a 6 6)) 'a)))
+      (should
+       (equal '((a 4 6))
+              (selection-batch-test--triples
+               (selection-batch-transform-search-regexp
+                source "aba\\|ba" 'backward nil 1)))))))
+
+(ert-deftest selection-batch-regexp-search-rejects-only-requested-zero-width-match ()
+  (selection-batch-test--with-buffer "\n x"
+    (let ((source (selection-batch-test--snapshot
+                   (current-buffer) '((a 4 4)) 'a)))
+      (should
+       (equal '((a 3 4))
+              (selection-batch-test--triples
+               (selection-batch-transform-search-regexp
+                source "^\\|x" 'backward nil 1)))))))
+
+(ert-deftest selection-batch-regexp-search-backward-preserves-moved-direction-and-logical-order ()
+  (selection-batch-test--with-buffer "a1--b2--c3"
+    (let* ((source (selection-batch-test--snapshot
+                    (current-buffer)
+                    '((logical-first 11 11) (logical-second 8 7))
+                    'logical-first))
+           (result (selection-batch-transform-search-regexp
+                    source "[0-9]" 'backward nil 1)))
+      (should
+       (equal '((logical-first 10 11) (logical-second 7 6))
+              (selection-batch-test--triples result)))
+      (should (eq 'logical-first
+                  (selection-batch-snapshot-primary-id result))))))
+
+(ert-deftest selection-batch-regexp-search-boundaries-narrowing-and-staleness ()
+  (selection-batch-test--with-buffer "#a1b2#"
+    (narrow-to-region 2 7)
+    (let ((at-bof (selection-batch-test--snapshot
+                   (current-buffer) '((a 2 2)) 'a))
+          (at-eof (selection-batch-test--snapshot
+                   (current-buffer) '((b 7 7)) 'b)))
+      (should
+       (equal '((a 3 4))
+              (selection-batch-test--triples
+               (selection-batch-transform-search-regexp
+                at-bof "[0-9]" 'forward nil 1))))
+      (should
+       (equal '((b 5 6))
+              (selection-batch-test--triples
+               (selection-batch-transform-search-regexp
+                at-eof "[0-9]" 'backward nil 1))))
+      (widen)
+      (should-error
+       (selection-batch-transform-search-regexp
+        at-eof "[0-9]" 'backward nil 1)
+       :type 'user-error))))
+
+(ert-deftest selection-batch-regexp-search-distinguishes-duplicate-and-overlap ()
+  (selection-batch-test--with-buffer "a--XX--b"
+    (let ((duplicate (selection-batch-test--snapshot
+                      (current-buffer) '((a 1 1) (b 2 2)) 'b))
+          (overlap (selection-batch-test--snapshot
+                    (current-buffer) '((a 1 1) (b 3 3)) 'a)))
+      (should-error
+       (selection-batch-transform-search-regexp
+        duplicate "XX" 'forward nil 1)
+       :type 'user-error)
+      (should-error
+       (selection-batch-transform-search-regexp
+       overlap "XX" 'forward t 1)
+       :type 'user-error))))
+
+(ert-deftest selection-batch-regexp-search-repeat-progresses-past-replace-range ()
+  (selection-batch-test--with-buffer "11 22 33"
+    (dolist (case
+             '((forward forward (1 1) (1 3) (4 6))
+               (backward forward (3 1) (3 1) (6 4))
+               (forward backward (9 9) (8 9) (7 8))
+               (backward backward (9 7) (6 5) (5 4))))
+      (pcase-let ((`(,source-direction ,search-direction
+                     (,anchor ,cursor) (,first-anchor ,first-cursor)
+                     (,next-anchor ,next-cursor))
+                   case))
+        (let* ((source (selection-batch-test--snapshot
+                        (current-buffer)
+                        `((a ,anchor ,cursor)) 'a))
+               (first (selection-batch-transform-search-regexp
+                       source "[0-9]+" search-direction nil 1))
+               (next (selection-batch-transform-search-regexp
+                      first "[0-9]+" search-direction nil 1 t)))
+          (should (eq source-direction
+                      (if (< anchor cursor) 'forward
+                        (if (> anchor cursor) 'backward 'forward))))
+          (should (equal `((a ,first-anchor ,first-cursor))
+                         (selection-batch-test--triples first)))
+          (should (equal `((a ,next-anchor ,next-cursor))
+                         (selection-batch-test--triples next))))))))
+
+(ert-deftest selection-batch-regexp-search-repeat-extend-and-count-boundaries ()
+  (selection-batch-test--with-buffer "11 22 33"
+    (let* ((forward-source (selection-batch-test--snapshot
+                            (current-buffer) '((a 1 1)) 'a))
+           (forward-first (selection-batch-transform-search-regexp
+                           forward-source "[0-9]+" 'forward t 1))
+           (forward-next (selection-batch-transform-search-regexp
+                          forward-first "[0-9]+" 'forward t 1 t))
+           (backward-source (selection-batch-test--snapshot
+                             (current-buffer) '((b 9 9)) 'b))
+           (backward-first (selection-batch-transform-search-regexp
+                            backward-source "[0-9]+" 'backward t 1))
+           (backward-next (selection-batch-transform-search-regexp
+                           backward-first "[0-9]+" 'backward t 1 t)))
+      (should (equal '((a 1 6))
+                     (selection-batch-test--triples forward-next)))
+      (should (equal '((b 9 7))
+                     (selection-batch-test--triples backward-next)))
+      (should
+       (equal '((a 7 9))
+              (selection-batch-test--triples
+               (selection-batch-transform-search-regexp
+                forward-first "[0-9]+" 'forward nil 2 t))))
+      (should-error
+       (selection-batch-transform-search-regexp
+        forward-next "[0-9]+" 'forward t 2 t)
+       :type 'user-error)
+      (should-error
+       (selection-batch-transform-search-regexp
+        backward-next "[0-9]+" 'backward t 5 t)
+       :type 'user-error))))
+
 (provide 'selection-batch-core-test)
 ;;; selection-batch-core-test.el ends here

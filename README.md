@@ -41,6 +41,9 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `f` / `F`, `M-f` / `M-F` | find including target forward/backward, move/extend |
 | `C-f` / `C-S-f`, `C-M-f` / `C-M-S-f` | till excluding target forward/backward, move/extend |
 | `M-.` | repeat the last successful find/till without prompting |
+| `/` / `M-/` | regexp search forward/backward, replacing each selection |
+| `C-/` / `C-M-/` | regexp search forward/backward while retaining anchors |
+| `M-r` | repeat the exact last successful regexp search |
 | `t` / `s` | move each cursor to previous / next logical line |
 | `D` / `N`, `T` / `S` | extend character / line selections |
 | `b` / `w` | previous / next word boundary |

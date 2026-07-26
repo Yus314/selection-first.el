@@ -14,6 +14,33 @@ Baseline before this tranche: 474 normal ERT tests, 3 minimal smoke tests,
 | Paragraph | Select the containing paragraph | Portable v1 contract below | Implemented | 493/493 pass | Provisional | Pending | `z p` / `Z p`; extend uses `M-z p` / `M-Z p` | Pinned Kakoune normalizes backward direction and exposes inconsistent count-2 inner/whole expansion |
 | Argument | Select the containing argument | Portable v1 contract below | Implemented | 493/493 pass | Provisional | Pending | `z u` / `Z u`; extend uses `M-z u` / `M-Z u` | Mixed-direction and syntax-table equivalence are not certified against pinned Kakoune |
 | Indentation block | Select the containing indentation block | Portable v1 contract below | Implemented | 493/493 pass | Provisional | Pending | `z i` / `Z i`; extend uses `M-z i` / `M-Z i` | Pinned Kakoune ignores count and normalizes backward direction |
+| Regexp-search motion | Search independently from every directed cursor; replace or extend | No wrap; positive count; atomic missing/empty/collision rejection; source direction/anchor and primary preservation | Implemented | Focused backend/frontend ERT pass | Provisional | Pending | `/`, `M-/`, `C-/`, `C-M-/`; repeat `M-r` | Pinned Kakoune wraps and merges, and its forward start/extend rules differ; strict parity is not claimed |
+
+### Regexp-search motion admission
+
+**Implemented:** the five proposed one-event keys have distinct `kbd` vectors
+and did not alias an existing grammar entry.  The backend validates snapshot
+tick and narrowing before owner-buffer reads, preserves source identity and
+direction contracts, and rejects the entire result on a missing, zero-width,
+duplicate, or overlapping match.  Successful publication alone updates the
+position-free repeat recipe.  Backward positive count uses repeated native
+`re-search-backward` semantics from each cursor without allocating a list of
+prefix matches; only the requested match is subject to zero-width rejection.
+Direct search and repeat share complete publication compensation.
+Initial invocation starts at the directed cursor.  Repeat starts beyond the
+current normalized range—end for forward and beginning for backward—so
+preserving a source direction opposite to search direction cannot reselect the
+same range.  This boundary policy is executor state and adds no positions to the
+recipe.
+
+**Comparator:** provisional.  Inspection of pinned Kakoune
+`018d402301696834f4ff8443b3cd3df70c13a137` (`normal.cc` and `selectors.cc`)
+shows forward search beginning after the inclusive selection maximum,
+wrap-enabled matching, `sort_and_merge_overlapping` for replace, and range
+merging for extend.  Selection-first deliberately keeps its half-open directed
+cursor, no-wrap, no-merge, source-direction, and source-anchor guarantees.
+
+**Human:** pending.  No dogfood or independent qualification is claimed.
 | Nested object | Split each source selection into contained object results | Pinned semantics investigated below | Deferred; no command admitted | No new ERT | Rejected as a count alias | Pending | None | One-to-many IDs/primary/repeat policy is unresolved; pinned nested indentation is unimplemented |
 
 ## Number object v1

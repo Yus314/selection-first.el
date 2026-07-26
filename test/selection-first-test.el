@@ -420,6 +420,133 @@
                   (equal key-vector
                          (cl-subseq other-vector 0 (length key-vector)))))))))))
 
+(ert-deftest selection-first-regexp-search-real-keys-and-position-free-repeat ()
+  (selection-first-test--with-buffer "a 11 b 22 c 33"
+    (selection-first-install-ranges '((a 1 1) (b 7 7)) 'b)
+    (should (eq (key-binding (kbd "/"))
+                #'selection-first-search-regexp-forward))
+    (selection-first-search-regexp-forward "[0-9]+")
+    (should (equal '((a 3 5) (b 8 10))
+                   (selection-first-test--triples)))
+    (should
+     (equal '(:regexp "[0-9]+" :direction forward :extend nil :count 1)
+            selection-first--last-regexp-search-recipe))
+    (selection-first-install-ranges '((a 1 1) (b 7 7)) 'b)
+    (should (eq (key-binding (kbd "M-r"))
+                #'selection-first-repeat-regexp-search))
+    (selection-first-repeat-regexp-search)
+    (should (equal '((a 3 5) (b 8 10))
+                   (selection-first-test--triples)))))
+
+(ert-deftest selection-first-regexp-search-key-family-resolves-uniquely ()
+  (dolist (binding
+           '(("/" . selection-first-search-regexp-forward)
+             ("M-/" . selection-first-search-regexp-backward)
+             ("C-/" . selection-first-search-regexp-forward-extend)
+             ("C-M-/" . selection-first-search-regexp-backward-extend)
+             ("M-r" . selection-first-repeat-regexp-search)))
+    (should (eq (lookup-key selection-first-normal-map (kbd (car binding)))
+                (cdr binding))))
+  (let ((vectors (mapcar (lambda (key) (vconcat (kbd key)))
+                         '("/" "M-/" "C-/" "C-M-/" "M-r"))))
+    (should (= (length vectors) (length (delete-dups vectors))))))
+
+(ert-deftest selection-first-regexp-search-prompt-quit-and-race-are-atomic ()
+  (selection-first-test--with-buffer "a 11"
+    (selection-first-test--select 1 1)
+    (let ((before (selection-first-test--triples))
+          (selection-first--last-regexp-search-recipe '(:old t)))
+      (let (quit-seen)
+        (cl-letf (((symbol-function 'selection-first--read-regexp)
+                   (lambda (&rest _) (signal 'quit nil))))
+          (condition-case nil
+              (command-execute
+               (lookup-key selection-first-normal-map (kbd "/")))
+            (quit (setq quit-seen t))))
+        (should quit-seen))
+      (should (equal before (selection-first-test--triples)))
+      (should (equal '(:old t) selection-first--last-regexp-search-recipe)))
+    (let ((before (selection-first-test--triples))
+          (text (buffer-string)))
+      (cl-letf (((symbol-function 'selection-first--read-regexp)
+                 (lambda (&rest _) (insert "!") "[0-9]+")))
+        (should-error
+         (command-execute
+          (lookup-key selection-first-normal-map (kbd "/")))
+         :type 'user-error))
+      (should (equal before (selection-first-test--triples)))
+      (should (equal text (buffer-string))))))
+
+(ert-deftest selection-first-regexp-search-repeat-history-watcher-is-fully-atomic ()
+  (selection-first-test--with-buffer "a1 b2 c3"
+    (selection-first-test--select 1 1)
+    (selection-first-search-regexp-forward "[0-9]")
+    (selection-first-install-ranges '((a 1 1) (b 4 4)) 'b)
+    (setq selection-first--selection-history '(old-history)
+          selection-first--selection-redo '(old-redo))
+    (let* ((before (selection-first--publication-state))
+           (undo-before (copy-tree buffer-undo-list))
+           (register-before (copy-tree selection-batch-register))
+           (recipe-before
+            (copy-tree selection-first--last-regexp-search-recipe))
+           callback-ran
+           (watcher
+            (lambda (_symbol _new operation _where)
+              (when (eq operation 'set)
+                (setq callback-ran t)
+                (error "hostile regexp repeat history watcher")))))
+      (add-variable-watcher 'selection-first--selection-history watcher)
+      (unwind-protect
+          (should-error (selection-first-repeat-regexp-search)
+                        :type 'error)
+        (remove-variable-watcher 'selection-first--selection-history watcher))
+      (should callback-ran)
+      (should (selection-first--publication-state-equal-p before nil))
+      (should (equal undo-before buffer-undo-list))
+      (should (equal register-before selection-batch-register))
+      (should (equal recipe-before
+                     selection-first--last-regexp-search-recipe)))))
+
+(ert-deftest selection-first-regexp-search-view-failure-restores-all-domains ()
+  (selection-first-test--with-buffer "a1 b2"
+    (selection-first-install-ranges '((a 1 1) (b 4 4)) 'b)
+    (setq selection-first--selection-history '(old-history)
+          selection-first--selection-redo '(old-redo)
+          selection-first--last-regexp-search-recipe '(:old recipe))
+    (let* ((before (selection-first--publication-state))
+           (undo-before (copy-tree buffer-undo-list))
+           (register-before (copy-tree selection-batch-register))
+           callback-ran)
+      (cl-letf (((symbol-value 'selection-batch--view-refresh-function)
+                 (lambda (&rest _)
+                   (setq callback-ran t)
+                   (error "hostile regexp search view"))))
+        (should-error
+         (selection-first-search-regexp-forward "[0-9]")
+         :type 'error))
+      (should callback-ran)
+      (should (selection-first--publication-state-equal-p before nil))
+      (should (equal undo-before buffer-undo-list))
+      (should (equal register-before selection-batch-register))
+      (should (equal "a1 b2" (buffer-string))))))
+
+(ert-deftest selection-first-regexp-search-repeat-progresses-and-boundary-is-atomic ()
+  (selection-first-test--with-buffer "1 2 3"
+    (selection-first-test--select 6 6)
+    (selection-first-search-regexp-backward "[0-9]+")
+    (should (equal '((0 5 6)) (selection-first-test--triples)))
+    (selection-first-repeat-regexp-search)
+    (should (equal '((0 3 4)) (selection-first-test--triples)))
+    (selection-first-repeat-regexp-search)
+    (should (equal '((0 1 2)) (selection-first-test--triples)))
+    (let ((before (selection-first--publication-state))
+          (undo-before (copy-tree buffer-undo-list))
+          (register-before (copy-tree selection-batch-register)))
+      (should-error (selection-first-repeat-regexp-search) :type 'user-error)
+      (should (selection-first--publication-state-equal-p before nil))
+      (should (equal undo-before buffer-undo-list))
+      (should (equal register-before selection-batch-register)))))
+
 (ert-deftest selection-first-text-plan-is-selection-history-barrier ()
   (selection-first-test--with-buffer "aa x aa y aa"
     (let ((text (buffer-string)))

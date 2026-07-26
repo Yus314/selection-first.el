@@ -188,6 +188,7 @@ The prepared change-group handle remains inactive across command iterations."
 (defvar selection-first--selection-history)
 (defvar selection-first--selection-redo)
 (defvar selection-first--last-find-recipe)
+(defvar selection-first--last-regexp-search-recipe)
 (defvar selection-first--last-object-recipe)
 (defvar selection-first--batch-insert-fingerprint)
 (defvar selection-first--vertical-run)
@@ -489,6 +490,10 @@ attempt to compensate unrelated buffers or window selection changes."
    :redo (selection-batch--plan-copy-value selection-first--selection-redo)
    :find (unless (eq ignored-symbol 'selection-first--last-find-recipe)
            (selection-batch--plan-copy-value selection-first--last-find-recipe))
+   :regexp-search
+   (unless (eq ignored-symbol 'selection-first--last-regexp-search-recipe)
+     (selection-batch--plan-copy-value
+      selection-first--last-regexp-search-recipe))
    :central (unless (eq ignored-symbol 'selection-first--last-repeat-recipe)
               (selection-batch--plan-copy-value selection-first--last-repeat-recipe))
    :object (unless (eq ignored-symbol 'selection-first--last-object-recipe)
@@ -541,6 +546,9 @@ attempt to compensate unrelated buffers or window selection changes."
        (equal (plist-get expected :redo) selection-first--selection-redo)
        (or (eq ignored-symbol 'selection-first--last-find-recipe)
            (equal (plist-get expected :find) selection-first--last-find-recipe))
+       (or (eq ignored-symbol 'selection-first--last-regexp-search-recipe)
+           (equal (plist-get expected :regexp-search)
+                  selection-first--last-regexp-search-recipe))
        (or (eq ignored-symbol 'selection-first--last-repeat-recipe)
            (equal (plist-get expected :central)
                   selection-first--last-repeat-recipe))
@@ -575,6 +583,10 @@ attempt to compensate unrelated buffers or window selection changes."
   (unless (eq ignored-symbol 'selection-first--last-find-recipe)
     (selection-batch--restore-watched-global
      'selection-first--last-find-recipe (plist-get expected :find)))
+  (unless (eq ignored-symbol 'selection-first--last-regexp-search-recipe)
+    (selection-batch--restore-watched-global
+     'selection-first--last-regexp-search-recipe
+     (plist-get expected :regexp-search)))
   (unless (eq ignored-symbol 'selection-first--last-repeat-recipe)
     (selection-batch--restore-watched-global
      'selection-first--last-repeat-recipe (plist-get expected :central)))
@@ -692,6 +704,9 @@ The plist contains `:goals' and the successful result `:fingerprint'.")
 
 (defvar-local selection-first--last-find-recipe nil
   "Last successful position-free character find recipe in this buffer.")
+
+(defvar-local selection-first--last-regexp-search-recipe nil
+  "Last successful position-free regexp search recipe in this buffer.")
 
 (defun selection-first--clear-selection-history ()
   "Clear frontend selection-only undo and redo state."
@@ -1528,6 +1543,113 @@ Optionally DEMOTE-SINGLE.  Clear selection history on a HISTORY-BARRIER."
     (user-error "No successful character find to repeat"))
   (selection-first--execute-find-recipe
    (copy-tree selection-first--last-find-recipe)))
+
+(defun selection-first--execute-regexp-search-recipe
+    (recipe &optional regexp-repeat-p)
+  "Apply position-free regexp search RECIPE and record selection history."
+  (let* ((limit (selection-first--valid-history-limit))
+         (before (selection-first-current-snapshot))
+         (candidate
+          (selection-batch-transform-search-regexp
+           before (plist-get recipe :regexp) (plist-get recipe :direction)
+           (plist-get recipe :extend) (plist-get recipe :count)
+           regexp-repeat-p))
+         (after
+          (selection-first--apply-transform-raw
+           (lambda (current)
+             (unless (selection-first--snapshot-semantic-equal-p before current)
+               (user-error "Selection set changed while searching regexp"))
+             candidate)
+           nil)))
+    (selection-first--record-selection-transition before after limit)
+    after))
+
+(defun selection-first--search-regexp (regexp count direction extend prompt)
+  "Prompt for REGEXP and atomically search in DIRECTION with COUNT.
+EXTEND retains source anchors; PROMPT labels the safe regexp reader."
+  (let* ((count (selection-first--normalize-count count))
+         (before (selection-first-current-snapshot))
+         (checkpoint (selection-first--publication-state))
+         (handle (prepare-change-group))
+         result condition)
+    (activate-change-group handle)
+    (condition-case err
+        (let* ((committed (or regexp (selection-first--read-regexp prompt)))
+               (recipe (list :regexp committed :direction direction
+                             :extend extend :count count)))
+          (selection-first--assert-current-snapshot-context before)
+          (when (selection-first--own-session-p)
+            (unless (= (selection-batch-snapshot-generation before)
+                       (selection-batch-snapshot-generation
+                        (selection-batch-current-snapshot)))
+              (user-error
+               "Selection set changed while prompting for regexp search")))
+          (setq result (selection-first--execute-regexp-search-recipe recipe))
+          (selection-first--publish-watched-recipe
+           'selection-first--last-regexp-search-recipe recipe
+           "A variable watcher mutated regexp search transaction")
+          (accept-change-group handle))
+      ((error quit)
+       (setq condition err)
+       (if (= (selection-batch-snapshot-buffer-tick before)
+              (buffer-chars-modified-tick))
+           (accept-change-group handle)
+         (cancel-change-group handle))
+       (selection-first--restore-publication-state checkpoint nil)))
+    (when condition (signal (car condition) (cdr condition)))
+    result))
+
+(defmacro selection-first--define-regexp-search-command
+    (name direction extend prompt description)
+  "Define NAME as a counted regexp search command."
+  `(defun ,name (&optional regexp count)
+     ,description
+     (interactive (list nil (prefix-numeric-value current-prefix-arg)))
+     (selection-first--search-regexp
+      regexp count ',direction ,extend ,prompt)))
+
+(selection-first--define-regexp-search-command
+ selection-first-search-regexp-forward forward nil "Search regexp forward: "
+ "Select the next forward regexp match from every directed cursor.")
+(selection-first--define-regexp-search-command
+ selection-first-search-regexp-backward backward nil "Search regexp backward: "
+ "Select the previous regexp match from every directed cursor.")
+(selection-first--define-regexp-search-command
+ selection-first-search-regexp-forward-extend forward t
+ "Extend to regexp forward: "
+ "Extend every cursor to the far edge of its next forward regexp match.")
+(selection-first--define-regexp-search-command
+ selection-first-search-regexp-backward-extend backward t
+ "Extend to regexp backward: "
+ "Extend every cursor to the far edge of its previous backward regexp match.")
+
+(defun selection-first-repeat-regexp-search ()
+  "Repeat the exact last successful regexp search without prompting."
+  (interactive)
+  (unless selection-first--last-regexp-search-recipe
+    (user-error "No successful regexp search to repeat"))
+  (let* ((before (selection-first-current-snapshot))
+         (checkpoint (selection-first--publication-state))
+         (handle (prepare-change-group))
+         result condition)
+    (activate-change-group handle)
+    (condition-case err
+        (progn
+          (setq result
+                (selection-first--execute-regexp-search-recipe
+                 (selection-batch--plan-copy-value
+                  selection-first--last-regexp-search-recipe)
+                 t))
+          (accept-change-group handle))
+      ((error quit)
+       (setq condition err)
+       (if (= (selection-batch-snapshot-buffer-tick before)
+              (buffer-chars-modified-tick))
+           (accept-change-group handle)
+         (cancel-change-group handle))
+       (selection-first--restore-publication-state checkpoint nil)))
+    (when condition (signal (car condition) (cdr condition)))
+    result))
 
 (defun selection-first--regexp-transform (transform regexp prompt)
   "Prompt safely when needed, then apply TRANSFORM with REGEXP atomically.
@@ -2417,6 +2539,11 @@ post-install publication hook fails."
     ("SPC p" selection-first-gather-same-previous "Gather" "Add previous equal occurrence")
     ("SPC a" selection-first-gather-same-all "Gather" "Gather all equal selections")
     ("M-s" selection-first-select-regexp "Refine" "Select regexp matches inside each selection")
+    ("/" selection-first-search-regexp-forward "Search" "Search regexp forward")
+    ("M-/" selection-first-search-regexp-backward "Search" "Search regexp backward")
+    ("C-/" selection-first-search-regexp-forward-extend "Search" "Extend to regexp forward")
+    ("C-M-/" selection-first-search-regexp-backward-extend "Search" "Extend to regexp backward")
+    ("M-r" selection-first-repeat-regexp-search "Search" "Repeat last regexp search")
     ("M-S" selection-first-split-regexp "Refine" "Split each selection around regexp matches")
     ("M-k" selection-first-keep-regexp "Refine" "Keep selections matching regexp")
     ("M-K" selection-first-drop-regexp "Refine" "Drop selections matching regexp")
@@ -2606,6 +2733,17 @@ afterward if they changed source text."
            ,selection-first-batch-insert-map))))
 
 (selection-first--initialize-grammar-state)
+
+;; Regexp search remains a normal-state family while a plural SelectionSet
+;; owns the backend transaction map; bind the same one-event grammar there so
+;; the prompt cannot first collapse the set.
+(dolist (entry
+         '(("/" . selection-first-search-regexp-forward)
+           ("M-/" . selection-first-search-regexp-backward)
+           ("C-/" . selection-first-search-regexp-forward-extend)
+           ("C-M-/" . selection-first-search-regexp-backward-extend)
+           ("M-r" . selection-first-repeat-regexp-search)))
+  (define-key selection-batch--transaction-map (kbd (car entry)) (cdr entry)))
 
 (defun selection-first--print-help ()
   "Print the canonical grammar to `standard-output'."
