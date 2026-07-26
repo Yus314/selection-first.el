@@ -16,6 +16,10 @@ Baseline before this tranche: 474 normal ERT tests, 3 minimal smoke tests,
 | Indentation block | Select the containing indentation block | Portable v1 contract below | Implemented | 493/493 pass | Provisional | Pending | `z i` / `Z i`; extend uses `M-z i` / `M-Z i` | Pinned Kakoune ignores count and normalizes backward direction |
 | Regexp-search motion | Search independently from every directed cursor; replace or extend | No wrap; positive count; atomic missing/empty/collision rejection; source direction/anchor and primary preservation | Implemented | Focused backend/frontend ERT pass | Provisional | Pending | `/`, `M-/`, `C-/`, `C-M-/`; repeat `M-r` | Pinned Kakoune wraps and merges, and its forward start/extend rules differ; strict parity is not claimed |
 | Counted word motion | Move or extend every directed cursor to an Emacs word boundary | Positive count; owner syntax/narrowing; atomic boundary/staleness/collision rejection; source order/ID/primary preservation | Implemented | Focused frontend ERT pass | Not evaluated | Pending | `b`, `w`, `B`, `W` | No comparator or human qualification has been performed |
+| Raw matching-pair motion | Select or extend through the first matching delimiter pair in either search direction | Raw `()`, `{}`, `[]`, `<>` nesting scan; current cursor included; syntax strings/comments intentionally ignored; atomic miss/unclosed/collision rejection | Implemented | Focused backend/frontend ERT pass | One exact-byte external case | Pending | `)` / `(`; extend with `M-)` / `M-(` | Matches pinned Kakoune raw codepoint semantics; count is intentionally unsupported |
+| Capture-template replace | Rebuild each complete selection from regexp captures | Full-selection match on every source; Emacs `replace-match` data semantics; atomic mismatch/staleness rejection; ID/direction/primary preservation | Implemented | Focused backend/frontend ERT pass | Not evaluated | Pending | `M-R` | Does not zip, transpose, evaluate Lisp, or read sibling selections |
+| Typed vector reshape/sort/permutation | Transpose, group, stable-sort, or cyclically permute values in the typed register | `c:N` / `r:N` templates; `s:{n,l}:{a,d}` stable sort; `p:{f,b}` cyclic permutation; atomic register-only update; primary/property provenance | Implemented | Focused backend/frontend ERT pass | Two exact-byte external permutation cases | Pending | `M-t` | Buffer, SelectionSet, history, repeat, and text undo remain unchanged |
+| Numeric sequence register | Generate per-selection integer text without command replay | `START[:STEP[:WIDTH]]`; nonzero step; bounded zero-padding; logical-order generation; safe prompt and position-free repeat | Implemented | Focused frontend/prompt ERT pass | Three exact-byte external cases | Pending | `C-r n` in plural insertion | Data-only integers; no expressions, eval, or mutable global register |
 
 ### Counted word motion admission
 
@@ -190,6 +194,71 @@ closed object guarantees; treating positive enclosing count as equivalent would
 be observably false. No key or alias is therefore allocated in this tranche.
 Future admission requires a separate typed one-to-many transform contract and a
 strict shared comparator fixture; it is not blocked from later implementation.
+
+## Logical-line duplication admission
+
+Status: **Implemented**, **ERT qualified**, **Comparator certified**, **Human
+pending**.
+
+`C` retains every source selection and creates count-many copies on following
+valid logical lines; `M-C` does the same on preceding lines.  Copies preserve
+display columns, multiline selection height, and direction, skip short lines
+without consuming count, receive collision-free deterministic IDs, and move
+primary to the farthest copy of the original primary.  Newline characters are
+valid endpoints, narrowing is respected, and a boundary no-op preserves exact
+logical order and frontend history.  Duplicate or overlapping results fail
+atomically instead of adopting Kakoune's merge behavior.
+
+Pinned Kakoune `C` and `<a-C>` executable fixtures certify the shared
+non-collision contract in one event each with mixed directions and a non-first
+primary.  The 207-case external corpus uses these families in 59 cases and 71
+events: 63 following, 8 preceding, and 39 with explicit counts.  Human key-feel
+and practical workflow qualification remain pending.
+
+## Materializing line projection admission
+
+Status: **Implemented**, **ERT qualified**, **External final-bytes E2E passed**,
+**Human pending**.
+
+`C-M-c` / `C-M-S-c` project single-line selections by owner-buffer display
+column while materializing missing trailing cells as ASCII spaces. `C-M-n` /
+`C-M-p` accept `COLUMN_STEP[:LINE_STRIDE]` for staircase and strided projections.
+Padding is
+coalesced per target line inside one immutable plan; source direction and IDs
+are retained at their marker-mapped post-edit positions, projected IDs are fresh,
+per-source derived cardinality is bounded explicitly, and primary follows the farthest result
+of the old primary. Glyph-interior boundaries, negative resulting columns,
+multiline sources, stale context, read-only edits, and result collisions reject
+the whole operation. Counted `O` / `o` provides the companion row creation in
+one edit plan.
+
+External case `5123331bb2bc340002000003` certifies an 89-row Fibonacci grid:
+materialized vertical columns, a source-derived diagonal staircase, structural
+masking, and exact final bytes through the real command loop. This is one
+capability witness; rectangle state, arbitrary rectangular deletion, and human
+key-feel remain outside this tranche.
+External case `4d1a71c0b8cb34093200010b` certifies 3-line and 5-line strides by
+deriving the complete 1–100 FizzBuzz layout from generated indices.
+
+## Batch-insert register replay admission
+
+Status: **Implemented**, **ERT qualified**, **External final-bytes E2E passed**,
+**Human pending**.
+
+Plural `i`/`a`/`c` now owns `C-r` as a two-event typed-register insertion.
+`#` derives one-based values from current logical selection order, `.` uses the
+source SelectionSet contents captured before conversion to carets, and `"` uses
+the defensive package text vector with scalar broadcast or exact pairwise
+cardinality. `n` accepts a data-only `START[:STEP[:WIDTH]]` integer sequence.
+Every insertion is one immutable plan inside the current typing
+episode; Escape or explicit `M-RET` publishes register intents into semantic `.` repeat without
+retaining positions. Invalid names and register cardinalities are preflight
+no-ops, and one undo restores the complete original typing episode.
+
+The real command loop executes `M-7 C i C-r # . SPC Escape` against external
+challenge `4d716c76919202611400002b` and matches its expected output bytes
+exactly. This is one demonstrated E2E case, not a claim that the remaining
+external corpus is translated or selection-state certified.
 
 ## Input-method committed-text spike
 

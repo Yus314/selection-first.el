@@ -203,7 +203,179 @@
     (should (equal '(:nested ["safe"])
                    (selection-batch-text-vector-metadata register)))
     (should-error (selection-batch-text-vector-create
-                   :values '("not-vector") :primary-index 0))))
+                   :values '("not-vector") :primary-index 0))
+    (let ((unsafe (propertize "x" 'selection-batch-test
+                              (copy-marker 1))))
+      (unwind-protect
+          (should-error
+           (selection-batch-text-vector-create
+            :values (vector unsafe) :primary-index 0 :metadata nil))
+        (set-marker (get-text-property 0 'selection-batch-test unsafe) nil)))))
+
+(ert-deftest selection-batch-reshape-register-column-major-preserves-properties-and-primary ()
+  (let* ((a (propertize "a" 'selection-batch-test 'kept))
+         (selection-batch-register
+          (selection-batch-text-vector-create
+           :values (vector a "b" "c" "d" "e" "f")
+           :primary-index 4 :metadata '(:source fixture))))
+    (selection-batch-reshape-register "c:2" "$1<$2>$$")
+    (should (equal ["a<d>$" "b<e>$" "c<f>$"]
+                   (selection-batch-text-vector-values
+                    selection-batch-register)))
+    (should (= 1 (selection-batch-text-vector-primary-index
+                  selection-batch-register)))
+    (should (eq 'kept
+                (get-text-property
+                 0 'selection-batch-test
+                 (aref (selection-batch-text-vector-values
+                        selection-batch-register) 0))))
+    (should
+     (equal '(:source selection-batch-reshape
+              :layout column-major :arity 2 :rows 3
+              :input-metadata (:source fixture))
+            (selection-batch-text-vector-metadata
+             selection-batch-register)))))
+
+(ert-deftest selection-batch-reshape-register-row-major-and-multidigit-placeholder ()
+  (let ((selection-batch-register
+         (selection-batch-text-vector-create
+          :values ["a" "b" "c" "d" "e" "f"]
+          :primary-index 4 :metadata nil)))
+    (selection-batch-reshape-register "r:2" "$2:$1")
+    (should (equal ["b:a" "d:c" "f:e"]
+                   (selection-batch-text-vector-values
+                    selection-batch-register)))
+    (should (= 2 (selection-batch-text-vector-primary-index
+                  selection-batch-register))))
+  (let ((selection-batch-register
+         (selection-batch-text-vector-create
+          :values ["0" "1" "2" "3" "4" "5" "6" "7" "8" "9"]
+          :primary-index 9 :metadata nil)))
+    (selection-batch-reshape-register "r:10" "$10/$1/$$")
+    (should (equal ["9/0/$"]
+                   (selection-batch-text-vector-values
+                    selection-batch-register)))))
+
+(ert-deftest selection-batch-reshape-register-stable-numeric-sort-preserves-primary ()
+  (let* ((first-two (propertize "2" 'selection-batch-test 'first))
+         (primary-two (propertize "2" 'selection-batch-test 'primary))
+         (selection-batch-register
+          (selection-batch-text-vector-create
+           :values (vector "10" first-two primary-two "-1")
+           :primary-index 2 :metadata '(:origin sort-test)))
+         (selection-batch-last-recipe '(:old recipe)))
+    (selection-batch-reshape-register "s:n:a" nil)
+    (let ((values (selection-batch-text-vector-values selection-batch-register))
+          (metadata (selection-batch-text-vector-metadata
+                     selection-batch-register)))
+      (should (equal ["-1" "2" "2" "10"] values))
+      (should (eq 'first
+                  (get-text-property 0 'selection-batch-test (aref values 1))))
+      (should (eq 'primary
+                  (get-text-property 0 'selection-batch-test (aref values 2))))
+      (should (= 2 (selection-batch-text-vector-primary-index
+                    selection-batch-register)))
+      (should (equal '(:old recipe) selection-batch-last-recipe))
+      (should (equal 'numeric (plist-get metadata :sort-kind)))
+      (should (equal 'ascending (plist-get metadata :sort-direction))))))
+
+(ert-deftest selection-batch-reshape-register-cyclic-permutation-preserves-content-primary ()
+  (let* ((primary (propertize "b" 'selection-batch-test 'primary))
+         (selection-batch-register
+          (selection-batch-text-vector-create
+           :values (vector "a" primary "c")
+           :primary-index 1 :metadata '(:origin permutation))))
+    (selection-batch-reshape-register "p:f" nil)
+    (should (equal ["c" "a" "b"]
+                   (selection-batch-text-vector-values
+                    selection-batch-register)))
+    (should (= 2 (selection-batch-text-vector-primary-index
+                  selection-batch-register)))
+    (should (eq 'primary
+                (get-text-property
+                 0 'selection-batch-test
+                 (aref (selection-batch-text-vector-values
+                        selection-batch-register) 2))))
+    (selection-batch-reshape-register "p:b" nil)
+    (should (equal ["a" "b" "c"]
+                   (selection-batch-text-vector-values
+                    selection-batch-register)))
+    (should (= 1 (selection-batch-text-vector-primary-index
+                  selection-batch-register)))
+    (should-error (selection-batch-reshape-register "p:x" nil)
+                  :type 'user-error)
+    (dolist (shape '("p:F" "p:B"))
+      (let ((before selection-batch-register))
+        (should-error (selection-batch-reshape-register shape nil)
+                      :type 'user-error)
+        (should (eq before selection-batch-register))))))
+
+(ert-deftest selection-batch-reshape-register-lexical-sort-and-invalid-numeric-are-atomic ()
+  (let ((selection-batch-register
+         (selection-batch-text-vector-create
+          :values ["b" "a" "c"] :primary-index 0 :metadata nil)))
+    (selection-batch-reshape-register "s:l:d" nil)
+    (should (equal ["c" "b" "a"]
+                   (selection-batch-text-vector-values
+                    selection-batch-register)))
+    (should (= 1 (selection-batch-text-vector-primary-index
+                  selection-batch-register)))
+    (let ((before selection-batch-register))
+      (should-error (selection-batch-reshape-register "s:n:a" nil))
+      (should (equal before selection-batch-register)))))
+
+(ert-deftest selection-batch-reshape-register-invalid-input-is-atomic ()
+  (dolist (arguments '(("x:2" "$1")
+                       ("C:1" "$1")
+                       ("R:1" "$1")
+                       ("s:N:a" nil)
+                       ("s:n:A" nil)
+                       ("c:0" "$1")
+                       ("c:2" "$1")
+                       ("r:3" "$4")
+                       ("r:3" "$0")
+                       ("r:3" "$")))
+    (let* ((selection-batch-register
+            (selection-batch-text-vector-create
+             :values ["a" "b" "c"] :primary-index 1
+             :metadata '(:safe ["yes"])))
+           (before selection-batch-register))
+      (should-error
+       (apply #'selection-batch-reshape-register arguments))
+      (should (eq before selection-batch-register))
+      (should (equal ["a" "b" "c"]
+                     (selection-batch-text-vector-values
+                      selection-batch-register))))))
+
+(ert-deftest selection-batch-reshape-register-watcher-mutation-rolls-back ()
+  (skip-unless (fboundp 'add-variable-watcher))
+  (dolist (behavior '(register recipe))
+    (let* ((selection-batch-register
+            (selection-batch-text-vector-create
+             :values ["a" "b"] :primary-index 1 :metadata '(:old yes)))
+           (selection-batch-last-recipe '(:old recipe))
+           (before-register selection-batch-register)
+           (before-recipe (copy-tree selection-batch-last-recipe))
+           (watcher
+            (lambda (_symbol new operation _where)
+              (when (and (eq operation 'set)
+                         (selection-batch-text-vector-p new))
+                (pcase behavior
+                  ('register
+                   (aset (selection-batch--text-vector-values new)
+                         0 "corrupted"))
+                  ('recipe
+                   (setq selection-batch-last-recipe '(:corrupted recipe))))))))
+      (add-variable-watcher 'selection-batch-register watcher)
+      (unwind-protect
+          (progn
+            (should-error
+             (selection-batch-reshape-register "r:2" "$2$1"))
+            (should (equal (selection-batch-text-vector-values before-register)
+                           (selection-batch-text-vector-values
+                            selection-batch-register)))
+            (should (equal before-recipe selection-batch-last-recipe)))
+        (remove-variable-watcher 'selection-batch-register watcher)))))
 
 (ert-deftest selection-batch-paste-broadcasts-one-and-pairs-n ()
   (selection-batch-operators-test--with-session "aa bb" '((a 1 3) (b 4 6)) 'a
@@ -654,6 +826,100 @@
                    (selection-batch-current-snapshot))))
       (should (eq selection-batch-register 'old))
       (should (eq selection-batch-last-recipe 'old-recipe)))))
+
+(ert-deftest selection-batch-capture-template-replace-preserves-selection-identity ()
+  (selection-batch-operators-test--with-session
+      "alice:7 βob:42" '((first 1 8) (primary 15 9)) 'primary
+    (selection-batch-capture-template-replace
+     "\\`\\([^:]+\\):\\([0-9]+\\)\\'" "\\2=\\1")
+    (should (equal "7=alice 42=βob" (buffer-string)))
+    (should (equal '((first 1 8) (primary 15 9))
+                   (selection-batch-operators-test--ranges)))
+    (should (eq 'primary
+                (selection-batch-snapshot-primary-id
+                 (selection-batch-current-snapshot))))
+    (should (equal '("\\`\\([^:]+\\):\\([0-9]+\\)\\'" "\\2=\\1")
+                   (selection-batch-recipe-arguments
+                    selection-batch-last-recipe)))))
+
+(ert-deftest selection-batch-capture-template-replace-rejects-one-mismatch-atomically ()
+  (selection-batch-operators-test--with-session
+      "a:1 nope" '((match 1 4) (mismatch 5 9)) 'mismatch
+    (setq selection-batch-register 'old-register
+          selection-batch-last-recipe 'old-recipe)
+    (let ((before (selection-batch-current-snapshot))
+          (undo-before buffer-undo-list)
+          (tick (buffer-chars-modified-tick)))
+      (should-error
+       (selection-batch-capture-template-replace
+        "\\`\\([^:]+\\):\\([0-9]+\\)\\'" "\\2=\\1")
+       :type 'user-error)
+      (should (equal "a:1 nope" (buffer-string)))
+      (should (= tick (buffer-chars-modified-tick)))
+      (should (eq undo-before buffer-undo-list))
+      (should (equal before (selection-batch-current-snapshot)))
+      (should (eq 'old-register selection-batch-register))
+      (should (eq 'old-recipe selection-batch-last-recipe)))))
+
+(ert-deftest selection-batch-capture-template-replace-requires-full-match ()
+  (selection-batch-operators-test--with-session "xa:1y" '((one 1 6)) 'one
+    (should-error
+     (selection-batch-capture-template-replace
+      "\\([a-z]+\\):\\([0-9]+\\)" "\\2=\\1")
+     :type 'user-error)
+    (should (equal "xa:1y" (buffer-string)))))
+
+(ert-deftest selection-batch-capture-template-replace-allows-empty-template ()
+  (selection-batch-operators-test--with-session "a:1 b:2" '((a 1 4) (b 5 8)) 'b
+    (selection-batch-capture-template-replace
+     "\\`[a-z]:[0-9]\\'" "")
+    (should (equal " " (buffer-string)))
+    (should (equal '((a 1 1) (b 2 2))
+                   (selection-batch-operators-test--ranges)))
+    (should (eq 'b
+                (selection-batch-snapshot-primary-id
+                 (selection-batch-current-snapshot))))))
+
+(ert-deftest selection-batch-capture-template-replace-rejects-invalid-input-before-mutation ()
+  (dolist (case '(("" "X" user-error)
+                  ("[" "X" invalid-regexp)
+                  ("\\`\\(a\\)\\'" "\\" error)))
+    (pcase-let ((`(,regexp ,template ,type) case))
+      (selection-batch-operators-test--with-session "a" '((one 1 2)) 'one
+        (let ((before (selection-batch-current-snapshot))
+              (tick (buffer-chars-modified-tick)))
+          (should-error
+           (selection-batch-capture-template-replace regexp template)
+           :type type)
+          (should (equal "a" (buffer-string)))
+          (should (= tick (buffer-chars-modified-tick)))
+          (should (equal before (selection-batch-current-snapshot))))))))
+
+(ert-deftest selection-batch-capture-template-replace-never-evaluates-template ()
+  (selection-batch-operators-test--with-session "a" '((one 1 2)) 'one
+    (let ((eval-called nil))
+      (cl-letf (((symbol-function 'eval)
+                 (lambda (&rest _)
+                   (setq eval-called t)
+                   (error "Template evaluation attempted"))))
+        (should-error
+         (selection-batch-capture-template-replace
+          "\\`\\(a\\)\\'" "\\,(progn (error \\\"executed\\\"))")))
+      (should-not eval-called)
+      (should (equal "a" (buffer-string))))))
+
+(ert-deftest selection-batch-capture-template-replace-validates-stale-context-before-reading ()
+  (with-temp-buffer
+    (insert "a:1")
+    (let ((source
+           (selection-batch-operators-test--snapshot
+            (current-buffer) '((one 1 4)) 'one)))
+      (insert "!")
+      (should-error
+       (selection-batch--plan-capture-template-replace
+        source "\\`\\([a-z]\\):\\([0-9]\\)\\'" "\\2=\\1")
+       :type 'user-error)
+      (should (equal "a:1!" (buffer-string))))))
 
 (provide 'selection-batch-operators-test)
 ;;; selection-batch-operators-test.el ends here

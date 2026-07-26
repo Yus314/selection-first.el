@@ -26,7 +26,8 @@
     (B
      next-equal-occurrence previous-equal-occurrence all-equal-occurrences regexp-accessible-buffer
      regexp-inside-selections split-multiline-lines split-by-regexp keep-regexp drop-regexp
-     merge-overlapping merge-contiguous keep-primary drop-primary rotate-primary)
+     merge-overlapping merge-contiguous keep-primary drop-primary rotate-primary
+     duplicate-following-lines duplicate-preceding-lines)
     (C
      non-yanking-delete yank-and-delete singleton-change plural-change fixed-insert-before
      interactive-insert-before interactive-insert-after line-begin-insert line-end-insert open-line
@@ -291,6 +292,38 @@
             '("M-m") "One explicit contiguous-merge command is necessary and attained"
             '("<a-_>") "1.1,1.2 1.3,1.4" "1.1,1.4"
             "Pinned Kakoune alt-underscore directly merges contiguous selections")
+           (selection-first-command-golf--task6-case
+            "duplicate-following-lines" 'B
+            "Retain mixed-direction selections, duplicate each on its next valid following line, and move primary to the original primary's duplicate"
+            "abcd\nABCD\nwxyz\nWXYZ\n"
+            '(:ranges ((a 1 2) (b 10 8)) :primary b :mode normal)
+            '(:buffer "abcd\nABCD\nwxyz\nWXYZ\n"
+              :selections ((1 2) (6 7) (8 10) (13 15))
+              :selected-texts ("a" "A" "CD" "yz")
+              :direction (forward forward backward backward)
+              :primary-index 3 :mode normal :registers (:typed-vector nil)
+              :undo-restores-initial t)
+            '("C")
+            "One cardinality-changing following-line duplication command is necessary and attained"
+            '("C") "2.4,2.3 1.1,1.1"
+            "3.4,3.3 1.1,1.1 2.1,2.1 2.4,2.3"
+            "Pinned Kakoune C directly duplicates selections on following valid lines")
+           (selection-first-command-golf--task6-case
+            "duplicate-preceding-lines" 'B
+            "Retain mixed-direction selections, duplicate each on its next valid preceding line, and move primary to the original primary's duplicate"
+            "abcd\nABCD\nwxyz\nWXYZ\n"
+            '(:ranges ((b 15 13) (a 16 17)) :primary b :mode normal)
+            '(:buffer "abcd\nABCD\nwxyz\nWXYZ\n"
+              :selections ((8 10) (11 12) (13 15) (16 17))
+              :selected-texts ("CD" "w" "yz" "W")
+              :direction (backward forward backward forward)
+              :primary-index 0 :mode normal :registers (:typed-vector nil)
+              :undo-restores-initial t)
+            '("M-C")
+            "One cardinality-changing preceding-line duplication command is necessary and attained"
+            '("<a-C>") "3.4,3.3 4.1,4.1"
+            "2.4,2.3 3.1,3.1 3.4,3.3 4.1,4.1"
+            "Pinned Kakoune alt-C directly duplicates selections on preceding valid lines")
            (selection-first-command-golf--task6-case
             "keep-primary" 'B "Keep only the primary from two selections"
             "abcdef\n" '(:ranges ((a 1 3) (b 4 6)) :primary a :mode normal)

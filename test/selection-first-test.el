@@ -1091,6 +1091,348 @@
     (should (eq selection-first--state 'normal))
     (should (= 2 (selection-batch-count)))))
 
+(ert-deftest selection-first-duplicate-lines-then-insert-selection-indices ()
+  (selection-first-test--with-buffer "a\nb\nc\n"
+    (selection-first-test--select 1 2)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "M-2 C i C-r # . SPC <escape>")))
+    (should (equal "1. a\n2. b\n3. c\n" (buffer-string)))
+    (should (equal '[(register selection-index) (string ".") (string " ")]
+                   (selection-batch-recipe-arguments
+                    selection-first--last-repeat-recipe)))
+    (selection-first-install-ranges '((left 1 1) (right 6 6)) 'right)
+    (selection-first-repeat)
+    (should (equal "1. 1. a\n2. 2. b\n3. c\n" (buffer-string)))
+    (selection-first-undo)
+    (should (equal "1. a\n2. b\n3. c\n" (buffer-string)))
+    (let ((last-command 'undo)) (selection-first-undo))
+    (should (equal "a\nb\nc\n" (buffer-string)))))
+
+(ert-deftest selection-first-batch-insert-numeric-sequence-register ()
+  (selection-first-test--with-buffer "@@@@@ @@@@@ @@@@@ @@@@@"
+    (selection-first-install-ranges
+     '((a 1 6) (b 7 12) (c 13 18) (d 19 24)) 'c)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "c C-r n 10000 RET <escape>")))
+    (should (equal "10000 10001 10002 10003" (buffer-string)))
+    (should
+     (equal '[(register selection-sequence 10000 1 nil)]
+            (selection-batch-recipe-arguments
+             selection-first--last-repeat-recipe)))
+    (selection-first-install-ranges '((left 13 18) (right 19 24)) 'right)
+    (selection-first-repeat)
+    (should (equal "10000 10001 10000 10001" (buffer-string)))
+    (selection-first-undo)
+    (should (equal "10000 10001 10002 10003" (buffer-string)))))
+
+(ert-deftest selection-first-numeric-sequence-spec-is-data-only-and-bounded ()
+  (should (equal '(10000 1 nil)
+                 (selection-first--parse-numeric-sequence-spec "10000")))
+  (should (equal '(-3 2 4)
+                 (selection-first--parse-numeric-sequence-spec "-3:2:4")))
+  (dolist (spec '("" "1:0" "1:2:0" "1:2:1025" "1:2:3:4"
+                  "1e3" "(+ 1 2)" "1:%s"))
+    (should-error (selection-first--parse-numeric-sequence-spec spec)
+                  :type 'user-error)))
+
+(ert-deftest selection-first-numeric-sequence-prompt-failure-retains-batch-owner ()
+  (selection-first-test--with-buffer "aa bb"
+    (selection-first-install-ranges '((a 1 3) (b 4 6)) 'a)
+    (selection-first-change)
+    (cl-letf (((symbol-function 'selection-first--read-string)
+               (lambda (&rest _) (signal 'quit nil))))
+      (should
+       (eq 'quit
+           (condition-case nil
+               (selection-first--read-batch-string "Numeric sequence: ")
+             (quit 'quit)))))
+    (should (eq selection-first--state 'batch-insert))
+    (should selection-first--batch-insert-active)
+    (should (selection-first--own-session-p))
+    (should-error (selection-first-batch-insert-register ?n "1:0")
+                  :type 'user-error)
+    (selection-first-batch-insert-string "X")
+    (selection-first-exit-batch-insert)
+    (should (equal "X X" (buffer-string)))))
+
+(ert-deftest selection-first-project-following-lines-materializes-display-columns ()
+  (selection-first-test--with-buffer "abc\nx\nz\n"
+    (selection-first-install-ranges '((source 2 3)) 'source)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "M-2 C-M-c")))
+    (should (equal "abc\nx \nz \n" (buffer-string)))
+    (should (equal '((2 3) (6 7) (9 10))
+                   (mapcar #'cdr (selection-first-test--triples))))
+    (let* ((snapshot (selection-first-current-snapshot))
+           (selections (selection-batch-snapshot-selections snapshot)))
+      (should (equal (selection-batch-snapshot-primary-id snapshot)
+                     (selection-batch-snapshot-selection-id
+                      (aref selections 2)))))
+    (should (eq 'project-lines
+                (selection-batch-recipe-operator
+                 selection-first--last-repeat-recipe)))
+    (selection-first-undo)
+    (should (equal "abc\nx\nz\n" (buffer-string)))))
+
+(ert-deftest selection-first-project-lines-repeat-replans-direction-and-count ()
+  (selection-first-test--with-buffer "abc\nx\nz\n"
+    (selection-first-install-ranges '((source 2 3)) 'source)
+    (selection-first-project-following-lines 1)
+    (selection-first-install-ranges '((source 3 4)) 'source)
+    (selection-first-repeat)
+    (should (equal "abc\nx  \nz\n" (buffer-string)))
+    (should (equal '(following 1 0)
+                   (selection-batch-recipe-arguments
+                    selection-first--last-repeat-recipe)))
+    (selection-first-undo)
+    (should (equal "abc\nx \nz\n" (buffer-string)))))
+
+(ert-deftest selection-first-project-lines-shared-target-pads-once ()
+  (selection-first-test--with-buffer "abcd\nx\n"
+    (selection-first-install-ranges '((left 2 3) (right 4 5)) 'right)
+    (selection-first-project-following-lines 1)
+    (should (equal "abcd\nx   \n" (buffer-string)))
+    (should (equal '((2 3) (7 8) (4 5) (9 10))
+                   (mapcar #'cdr (selection-first-test--triples))))))
+
+(ert-deftest selection-first-transaction-map-chains-canonical-commands ()
+  (selection-first-test--with-buffer "a b"
+    (selection-first-install-ranges '((a 1 2) (b 3 4)) 'b)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "M-k . RET R |")))
+    (should (equal "| |" (buffer-string)))
+    (should (= 2 (selection-batch-count)))
+    (should (eq #'selection-first-paste
+                (lookup-key selection-batch--transaction-map (kbd "y"))))))
+
+(ert-deftest selection-first-open-line-count-command-loop-repeat-and-undo ()
+  (selection-first-test--with-buffer "x\n"
+    (selection-first-install-ranges '((source 1 2)) 'source)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "M-3 O")))
+    (should (equal "\n\n\nx\n" (buffer-string)))
+    (should (equal '(3)
+                   (selection-batch-recipe-arguments
+                    selection-first--last-repeat-recipe)))
+    (selection-first-undo)
+    (should (equal "x\n" (buffer-string)))
+    (selection-first-install-ranges '((source 1 2)) 'source)
+    (selection-first-repeat)
+    (should (equal "\n\n\nx\n" (buffer-string)))))
+
+(ert-deftest selection-first-project-lines-offset-command-loop-and-left-boundary ()
+  (selection-first-test--with-buffer "abc\nx\nx\n"
+    (selection-first-install-ranges '((source 3 4)) 'source)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "M-2 C-M-n - 1 RET")))
+    (should (equal "abc\nx \nx\n" (buffer-string)))
+    (should (equal '((3 4) (6 7) (8 9))
+                   (mapcar #'cdr (selection-first-test--triples))))
+    (should (equal '(following 2 -1)
+                   (selection-batch-recipe-arguments
+                    selection-first--last-repeat-recipe))))
+  (selection-first-test--with-buffer "a\nx\n"
+    (selection-first-install-ranges '((source 1 2)) 'source)
+    (let ((before (selection-first-test--selection-state)))
+      (should-error (selection-first-project-following-lines-offset 1 -1)
+                    :type 'user-error)
+      (should (equal "a\nx\n" (buffer-string)))
+      (should (equal before (selection-first-test--selection-state))))))
+
+(ert-deftest selection-first-project-lines-supports-logical-line-stride ()
+  (selection-first-test--with-buffer "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\n"
+    (selection-first-install-ranges '((source 1 2)) 'source)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "M-3 C-M-n 0 : 3 RET")))
+    (should
+     (equal '((1 2) (7 8) (13 14) (19 20))
+            (mapcar #'cdr (selection-first-test--triples))))
+    (should (equal '(following 3 0 3)
+                   (selection-batch-recipe-arguments
+                    selection-first--last-repeat-recipe)))
+    (selection-first-install-ranges '((source 19 20)) 'source)
+    (selection-first-project-preceding-lines-offset 3 0 3)
+    (should
+     (equal '((19 20) (13 14) (7 8) (1 2))
+            (mapcar #'cdr (selection-first-test--triples))))
+    (selection-first-install-ranges '((source 19 20)) 'source)
+    (selection-first-repeat)
+    (should
+     (equal '((19 20) (13 14) (7 8) (1 2))
+            (mapcar #'cdr (selection-first-test--triples))))))
+
+(ert-deftest selection-first-projection-stride-spec-is-data-only ()
+  (should (equal '(0 1) (selection-first--parse-projection-step-spec "0")))
+  (should (equal '(-2 5) (selection-first--parse-projection-step-spec "-2:5")))
+  (dolist (spec '("" "1:0" "1:-2" "1:2:3" "1e2" "(+ 1 2)"))
+    (should-error (selection-first--parse-projection-step-spec spec)
+                  :type 'user-error)))
+
+(ert-deftest selection-first-prompted-projection-hands-off-to-batch-insert-map ()
+  (selection-first-test--with-buffer "a\nb\n"
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro
+       (kbd "g ^ a $ RET M-1 C-M-n 0 : 1 RET E a SPC x M-RET g x RET")))
+    (should (equal "a x\nb x\n" (buffer-string)))
+    (should (eq selection-first--state 'normal))))
+
+(ert-deftest selection-first-project-preceding-lines-preserves-reverse-direction ()
+  (selection-first-test--with-buffer "x\ny\nabc\n"
+    (selection-first-install-ranges '((source 8 7)) 'source)
+    (selection-first-project-preceding-lines 2)
+    (should (equal "x  \ny  \nabc\n" (buffer-string)))
+    (should (equal '((12 11) (8 7) (4 3))
+                   (mapcar #'cdr (selection-first-test--triples))))))
+
+(ert-deftest selection-first-project-lines-invalid-and-read-only-are-atomic ()
+  (dolist (case '((empty ((source 2 2)))
+                  (multiline ((source 1 5)))))
+    (selection-first-test--with-buffer "abc\nx\n"
+      (selection-first-install-ranges (cadr case) 'source)
+      (let ((before (selection-first-test--selection-state)))
+        (should-error (selection-first-project-following-lines 1)
+                      :type 'user-error)
+        (should (equal "abc\nx\n" (buffer-string)))
+        (should (equal before (selection-first-test--selection-state))))))
+  (selection-first-test--with-buffer "abc\nx\n"
+    (selection-first-install-ranges '((source 2 3)) 'source)
+    (setq buffer-read-only t)
+    (let ((before (selection-first-test--selection-state)))
+      (should-error (selection-first-project-following-lines 1)
+                    :type 'user-error)
+      (should (equal "abc\nx\n" (buffer-string)))
+      (should (equal before (selection-first-test--selection-state))))))
+
+(ert-deftest selection-first-project-lines-no-padding-is-read-only-safe ()
+  (selection-first-test--with-buffer "abc\nxyz\nabc\nxyz\n"
+    (selection-first-install-ranges '((first 2 3) (second 10 11)) 'second)
+    (setq buffer-read-only t)
+    (selection-first-project-following-lines 1)
+    (should (equal "abc\nxyz\nabc\nxyz\n" (buffer-string)))
+    (should (equal '((2 3) (6 7) (10 11) (14 15))
+                   (mapcar #'cdr (selection-first-test--triples))))))
+
+(ert-deftest selection-first-project-lines-rejects-tab-interior-atomically ()
+  (selection-first-test--with-buffer "ab\n\tX\n"
+    (setq-local tab-width 8)
+    (selection-first-install-ranges '((source 2 3)) 'source)
+    (let ((before (selection-first-test--selection-state)))
+      (should-error (selection-first-project-following-lines 1)
+                    :type 'user-error)
+      (should (equal "ab\n\tX\n" (buffer-string)))
+      (should (equal before (selection-first-test--selection-state))))))
+
+(ert-deftest selection-first-project-lines-wide-glyph-boundaries ()
+  (selection-first-test--with-buffer "ab\n猫X\n"
+    (selection-first-install-ranges '((source 2 3)) 'source)
+    (let ((before (selection-first-test--selection-state)))
+      (should-error (selection-first-project-following-lines 1)
+                    :type 'user-error)
+      (should (equal "ab\n猫X\n" (buffer-string)))
+      (should (equal before (selection-first-test--selection-state)))))
+  (selection-first-test--with-buffer "abc\n猫XY\n"
+    (selection-first-install-ranges '((source 3 4)) 'source)
+    (selection-first-project-following-lines 1)
+    (should (equal '((3 4) (6 7))
+                   (mapcar #'cdr (selection-first-test--triples))))))
+
+(ert-deftest selection-first-project-lines-omits-eof-and-rejects-overlap ()
+  (selection-first-test--with-buffer "a\nb"
+    (selection-first-test--select 3 4)
+    (let ((before (selection-first-test--selection-state)))
+      (selection-first-project-following-lines 1)
+      (should (equal before (selection-first-test--selection-state)))))
+  (selection-first-test--with-buffer "a\na"
+    (selection-first-install-ranges '((first 1 2) (second 3 4)) 'second)
+    (let ((before (selection-first-test--selection-state)))
+      (should-error (selection-first-project-following-lines 1)
+                    :type 'user-error)
+      (should (equal before (selection-first-test--selection-state))))))
+
+(ert-deftest selection-first-batch-insert-special-and-typed-registers ()
+  (selection-first-test--with-buffer "aa bb"
+    (selection-first-install-ranges '((a 1 3) (b 4 6)) 'b)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "i C-r . : <escape>")))
+    (should (equal "aa:aa bb:bb" (buffer-string)))
+    ;; Selection contents are semantic: repeat resolves the current set rather
+    ;; than retaining source positions or stale strings.
+    (selection-first-install-ranges '((a 1 3) (b 7 9)) 'b)
+    (selection-first-repeat)
+    (should (equal "aa:aa:aa bb:bb:bb" (buffer-string))))
+  (selection-first-test--with-buffer "a b"
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (setq selection-batch-register
+          (selection-batch-text-vector-create
+           :values ["X" "YZ"] :primary-index 1 :metadata '(:test typed)))
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "i C-r \" <escape>")))
+    (should (equal "Xa YZb" (buffer-string)))
+    (should (selection-batch-text-vector-p
+             (cadr (aref (selection-batch-recipe-arguments
+                          selection-first--last-repeat-recipe)
+                         0))))))
+
+(ert-deftest selection-first-batch-register-insert-cardinality-failure-is-atomic ()
+  (selection-first-test--with-buffer "a b"
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (setq selection-batch-register
+          (selection-batch-text-vector-create
+           :values ["1" "2" "3"] :primary-index 0 :metadata nil))
+    (selection-first-insert)
+    (let ((before (selection-first-test--selection-state))
+          (episode selection-first--typing-episode)
+          (undo buffer-undo-list))
+      (should-error (selection-first-batch-insert-register ?\")
+                    :type 'user-error)
+      (should (equal "a b" (buffer-string)))
+      (should (equal before (selection-first-test--selection-state)))
+      (should (eq episode selection-first--typing-episode))
+      (should-not (selection-first--typing-episode-intents episode))
+      (should (eq undo buffer-undo-list)))))
+
+(ert-deftest selection-first-batch-register-postcommit-callback-is-atomic ()
+  (selection-first-test--with-buffer "a b"
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'a)
+    (selection-first-insert)
+    (setq selection-first--selection-history '(:sentinel))
+    (let ((before-triples (selection-first-test--triples))
+          (before-primary (selection-batch-snapshot-primary-id
+                           (selection-first-current-snapshot)))
+          (before-history (copy-tree selection-first--selection-history))
+          (before-redo (copy-tree selection-first--selection-redo))
+          (episode selection-first--typing-episode)
+          (undo buffer-undo-list)
+          (calls 0))
+      (cl-letf (((symbol-function 'selection-first--clear-selection-history)
+                 (lambda ()
+                   (cl-incf calls)
+                   (error "injected postcommit callback failure"))))
+        (should-error (selection-first-batch-insert-register ?#)
+                      :type 'error))
+      (should (= calls 1))
+      (should (equal "a b" (buffer-string)))
+      (should (equal before-triples (selection-first-test--triples)))
+      (should (equal before-primary
+                     (selection-batch-snapshot-primary-id
+                      (selection-first-current-snapshot))))
+      (should (equal before-history selection-first--selection-history))
+      (should (equal before-redo selection-first--selection-redo))
+      (should (eq episode selection-first--typing-episode))
+      (should-not (selection-first--typing-episode-intents episode))
+      (should (eq selection-first--state 'batch-insert))
+      (should (eq undo buffer-undo-list)))))
+
 (ert-deftest selection-first-org-indent-batch-command-loop-is-supported ()
   (selection-first-test--with-org-indent-buffer "* A\nbody\n* B\nbody\n"
     (selection-first-install-ranges '((a 5 5) (b 14 14)) 'a)
@@ -2363,8 +2705,13 @@
             (should selection-first--typing-episode)
             (should (selection-batch-active-p))
             (should (eq (selection-batch-owner-buffer) episode-buffer))
+            (should (eq (lookup-key selection-batch--transaction-map (kbd "y"))
+                        #'selection-first-paste))
             (unload-feature 'selection-first t)
             (should-not (featurep 'selection-first))
+            (should-not (lookup-key selection-batch--transaction-map (kbd "y")))
+            (should (eq (lookup-key selection-batch--transaction-map (kbd "q"))
+                        #'selection-batch-collapse))
             (should-not (advice-member-p advice-function #'command-execute))
             (should-not (bound-and-true-p selection-first-global-mode))
             (should-not (memq 'selection-first-global-mode-enable-in-buffer
@@ -2841,11 +3188,14 @@
           (should-not (eq old-map selection-first-normal-map))
           (should (eq (lookup-key selection-first-normal-map (kbd "z"))
                       #'ignore))
+          (should (eq (lookup-key selection-batch--transaction-map (kbd "z"))
+                      #'ignore))
           (should (memq #'ignore selection-first--normal-commands))
           (should (eq (cdar selection-first--emulation-alist)
                       selection-first-normal-map)))
       (setq selection-first--grammar original-grammar)
-      (selection-first--initialize-grammar-state))))
+      (selection-first--initialize-grammar-state))
+    (should-not (lookup-key selection-batch--transaction-map (kbd "z")))))
 
 (ert-deftest selection-first-native-handoff-disables-ineligible-source ()
   (selection-first-test--with-buffer "abc"
@@ -3217,6 +3567,24 @@
     (should (equal '((0 2 4)) (selection-first-test--triples)))
     (selection-first-till-forward-extend ?x)
     (should (equal '((0 2 5)) (selection-first-test--triples)))))
+
+(ert-deftest selection-first-matching-pair-command-loop-direction-extend-and-history ()
+  (dolist (case '((")" 1 1 ((0 3 6)))
+                  ("(" 8 8 ((0 6 3)))
+                  ("M-)" 1 2 ((0 1 6)))
+                  ("M-(" 8 8 ((0 8 3)))))
+    (pcase-let ((`(,keys ,anchor ,cursor ,expected) case))
+      (selection-first-test--with-buffer "x (a) y"
+        (selection-first-test--select anchor cursor)
+        (let ((before-text (buffer-string))
+              (before-undo (copy-tree buffer-undo-list)))
+          (save-window-excursion
+            (switch-to-buffer (current-buffer))
+            (execute-kbd-macro (kbd keys)))
+          (should (equal expected (selection-first-test--triples)))
+          (should (= 1 (length selection-first--selection-history)))
+          (should (equal before-text (buffer-string)))
+          (should (equal before-undo buffer-undo-list)))))))
 
 (ert-deftest selection-first-task9-missing-target-and-overlap-are-atomic ()
   (selection-first-test--with-buffer "x--x"
@@ -3756,6 +4124,9 @@
 (ert-deftest selection-first-task13-grammar-is-open-world-and-command-loop-dispatches ()
   (dolist (binding '(("M-u" . selection-first-redo)
                      ("~" . selection-first-swap-case)
+                     ("&" . selection-first-align)
+                     ("M-R" . selection-first-capture-template-replace)
+                     ("M-t" . selection-first-reshape-register)
                      ("R" . selection-first-replace-characters)
                      ("M-y" . selection-first-paste-before)
                      ("Y" . selection-first-paste-after)
@@ -3779,6 +4150,475 @@
       (execute-kbd-macro (kbd "~")))
     (should (equal "Ab 日C" (buffer-string)))
     (should (eq selection-first--state 'normal))))
+
+(ert-deftest selection-first-capture-template-prompts-and-dispatches-real-command-loop ()
+  (selection-first-test--with-buffer "aa bb aa"
+    (selection-first-test--select 1 3)
+    (selection-first-gather-same-all)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "M-R . * RET X RET")))
+    (should (equal "X bb X" (buffer-string)))
+    (should (equal '((0 1 2) (1 6 7))
+                   (selection-first-test--triples)))
+    (should (eq 'capture-template-replace
+                (selection-batch-recipe-operator
+                 selection-first--last-repeat-recipe)))))
+
+(ert-deftest selection-first-capture-template-repeat-and-one-undo ()
+  (selection-first-test--with-buffer "a:1 b:2"
+    (selection-first-install-ranges '((a 1 4) (b 5 8)) 'b)
+    (selection-first-capture-template-replace
+     "\\`\\([a-z]\\):\\([0-9]\\)\\'" "\\2=\\1")
+    (should (equal "1=a 2=b" (buffer-string)))
+    (selection-first-undo)
+    (should (equal "a:1 b:2" (buffer-string)))
+    (selection-first-install-ranges '((a 1 4) (b 5 8)) 'b)
+    (selection-first-repeat)
+    (should (equal "1=a 2=b" (buffer-string)))
+    (selection-first-undo)
+    (should (equal "a:1 b:2" (buffer-string)))))
+
+(ert-deftest selection-first-capture-template-prompt-quit-is-exact-no-op ()
+  (dolist (quit-at '(regexp template))
+    (selection-first-test--with-buffer "a:1 b:2"
+      (selection-first-install-ranges '((a 1 4) (b 5 8)) 'b)
+      (selection-first-replace "old")
+      (selection-first-install-ranges '((a 1 4) (b 5 8)) 'b)
+      (let ((before-text (buffer-string))
+            (before (selection-first-current-snapshot))
+            (history (copy-tree selection-first--selection-history))
+            (redo (copy-tree selection-first--selection-redo))
+            (recipe (selection-batch--plan-copy-value
+                     selection-first--last-repeat-recipe)))
+        (cl-letf (((symbol-function 'selection-first--read-regexp)
+                   (lambda (&rest _)
+                     (if (eq quit-at 'regexp) (signal 'quit nil)
+                       "\\`.*\\'")))
+                  ((symbol-function 'selection-first--read-string)
+                   (lambda (&rest _)
+                     (if (eq quit-at 'template) (signal 'quit nil) "X"))))
+          (should
+           (eq 'quit
+               (condition-case nil
+                   (progn
+                     (call-interactively
+                      #'selection-first-capture-template-replace)
+                     nil)
+                 (quit 'quit)))))
+        (should (equal before-text (buffer-string)))
+        (should (equal before (selection-first-current-snapshot)))
+        (should (equal history selection-first--selection-history))
+        (should (equal redo selection-first--selection-redo))
+        (should (equal recipe selection-first--last-repeat-recipe))))))
+
+(ert-deftest selection-first-reshape-register-prompts-and-preserves-editor-domain ()
+  (selection-first-test--with-buffer "aa bb"
+    (selection-first-install-ranges '((a 1 3) (b 4 6)) 'b)
+    (setq selection-batch-register
+          (selection-batch-text-vector-create
+           :values ["u1" "u2" "v1" "v2"] :primary-index 3
+           :metadata '(:source test))
+          selection-batch-last-recipe '(:backend old)
+          selection-first--last-repeat-recipe '(:central old)
+          selection-first--selection-history
+          (list (selection-first-current-snapshot))
+          selection-first--selection-redo
+          (list (selection-first-current-snapshot)))
+    (let ((before-text (buffer-string))
+          (before (selection-first-current-snapshot))
+          (before-undo (copy-tree buffer-undo-list))
+          (before-history (copy-tree selection-first--selection-history))
+          (before-redo (copy-tree selection-first--selection-redo))
+          (before-central (copy-tree selection-first--last-repeat-recipe))
+          (before-backend (copy-tree selection-batch-last-recipe)))
+      (save-window-excursion
+        (switch-to-buffer (current-buffer))
+        (execute-kbd-macro
+         (kbd "M-t c : 2 RET $ 1 SPC \" $ 2 \" RET")))
+      (should (equal ["u1 \"v1\"" "u2 \"v2\""]
+                     (selection-batch-text-vector-values
+                      selection-batch-register)))
+      (should (= 1 (selection-batch-text-vector-primary-index
+                    selection-batch-register)))
+      (should (equal before-text (buffer-string)))
+      (should (equal before (selection-first-current-snapshot)))
+      (should (equal before-undo buffer-undo-list))
+      (should (equal before-history selection-first--selection-history))
+      (should (equal before-redo selection-first--selection-redo))
+      (should (equal before-central selection-first--last-repeat-recipe))
+      (should (equal before-backend selection-batch-last-recipe)))))
+
+(ert-deftest selection-first-reshape-register-sort-uses-one-prompt ()
+  (selection-first-test--with-buffer "a b"
+    (selection-first-install-ranges '((a 1 2) (b 3 4)) 'a)
+    (setq selection-batch-register
+          (selection-batch-text-vector-create
+           :values ["10" "2"] :primary-index 0 :metadata nil))
+    (let ((before (selection-first--publication-state))
+          (prompt-count 0))
+      (cl-letf (((symbol-function 'selection-first--read-string)
+                 (lambda (&rest _)
+                   (setq prompt-count (1+ prompt-count))
+                   "s:n:a")))
+        (call-interactively #'selection-first-reshape-register))
+      (should (= 1 prompt-count))
+      (should (equal ["2" "10"]
+                     (selection-batch-text-vector-values
+                      selection-batch-register)))
+      (let ((expected (copy-sequence before)))
+        (setq expected
+              (plist-put expected :backend-register
+                         (selection-batch--plan-copy-value
+                          selection-batch-register)))
+        (should (selection-first--publication-state-equal-p expected nil))))))
+
+(ert-deftest selection-first-reshape-register-permutation-uses-one-prompt ()
+  (selection-first-test--with-buffer "a b"
+    (selection-first-install-ranges '((a 1 2) (b 3 4)) 'a)
+    (setq selection-batch-register
+          (selection-batch-text-vector-create
+           :values ["left" "right"] :primary-index 0 :metadata nil))
+    (let ((before (selection-first--publication-state))
+          (prompt-count 0))
+      (cl-letf (((symbol-function 'selection-first--read-string)
+                 (lambda (&rest _)
+                   (setq prompt-count (1+ prompt-count))
+                   "p:f")))
+        (call-interactively #'selection-first-reshape-register))
+      (should (= 1 prompt-count))
+      (should (equal ["right" "left"]
+                     (selection-batch-text-vector-values
+                      selection-batch-register)))
+      (let ((expected (copy-sequence before)))
+        (setq expected
+              (plist-put expected :backend-register
+                         (selection-batch--plan-copy-value
+                          selection-batch-register)))
+        (should (selection-first--publication-state-equal-p expected nil))))))
+
+(ert-deftest selection-first-reshape-register-prompt-quit-is-exact-no-op ()
+  (dolist (quit-at '(shape template))
+    (selection-first-test--with-buffer "a b"
+      (selection-first-install-ranges '((a 1 2) (b 3 4)) 'b)
+      (setq selection-batch-register
+            (selection-batch-text-vector-create
+             :values ["a" "b"] :primary-index 1 :metadata '(:safe yes)))
+      (let ((before (selection-first--publication-state)))
+        (cl-letf (((symbol-function 'selection-first--read-string)
+                   (let ((count 0))
+                     (lambda (&rest _)
+                       (setq count (1+ count))
+                       (if (or (and (eq quit-at 'shape) (= count 1))
+                               (and (eq quit-at 'template) (= count 2)))
+                           (signal 'quit nil)
+                         "c:2")))))
+          (should
+           (eq 'quit
+               (condition-case nil
+                   (progn
+                     (call-interactively #'selection-first-reshape-register)
+                     nil)
+                 (quit 'quit)))))
+        (should (selection-first--publication-state-equal-p before nil))))))
+
+(ert-deftest selection-first-reshape-register-cross-domain-watcher-rolls-back ()
+  (skip-unless (fboundp 'add-variable-watcher))
+  (selection-first-test--with-buffer "a b"
+    (selection-first-install-ranges '((a 1 2) (b 3 4)) 'b)
+    (setq selection-batch-register
+          (selection-batch-text-vector-create
+           :values ["a" "b"] :primary-index 1 :metadata '(:safe yes))
+          selection-batch-last-recipe '(:old recipe))
+    (let ((before-text (buffer-string))
+          (before-ranges (selection-first-test--triples))
+          (before-primary
+           (selection-batch-snapshot-primary-id
+            (selection-first-current-snapshot)))
+          (before-register
+           (selection-batch--plan-copy-value selection-batch-register))
+          (before-recipe (copy-tree selection-batch-last-recipe))
+          (before-history (copy-tree selection-first--selection-history))
+          (before-redo (copy-tree selection-first--selection-redo))
+          (watcher
+           (lambda (_symbol _new operation _where)
+             (when (eq operation 'set)
+               (goto-char (point-min))
+               (insert "X")))))
+      (add-variable-watcher 'selection-batch-register watcher)
+      (unwind-protect
+          (progn
+            (should-error
+             (selection-first-reshape-register "r:2" "$2$1"))
+            (should (equal before-text (buffer-string)))
+            (should (equal before-ranges (selection-first-test--triples)))
+            (should (equal before-primary
+                           (selection-batch-snapshot-primary-id
+                            (selection-first-current-snapshot))))
+            (should (equal before-register selection-batch-register))
+            (should (equal before-recipe selection-batch-last-recipe))
+            (should (equal before-history selection-first--selection-history))
+            (should (equal before-redo selection-first--selection-redo))
+            (selection-first--assert-current-snapshot-context
+             (selection-first-current-snapshot)))
+        (remove-variable-watcher 'selection-batch-register watcher)))))
+
+(ert-deftest selection-first-align-display-columns-direction-repeat-and-undo ()
+  (selection-first-test--with-buffer "x = 1\nlong = 2\n"
+    (selection-first-install-ranges '((a 3 4) (b 13 12)) 'b)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "&")))
+    (should (equal "x    = 1\nlong = 2\n" (buffer-string)))
+    (should (equal '((a 6 7) (b 16 15))
+                   (selection-first-test--triples)))
+    (should (equal 'b (selection-batch-snapshot-primary-id
+                      (selection-first-current-snapshot))))
+    (should (eq 'align-selection-starts
+                (selection-batch-recipe-operator
+                 selection-first--last-repeat-recipe)))
+    (selection-first-install-ranges '((a 6 7) (b 16 15)) 'b)
+    (selection-first-repeat)
+    (should (equal "x    = 1\nlong = 2\n" (buffer-string)))
+    (selection-first-undo)
+    (should (equal "x = 1\nlong = 2\n" (buffer-string)))))
+
+(ert-deftest selection-first-align-uses-directed-cursor-characters ()
+  (selection-first-test--with-buffer "abX\nabcdX\nabcX\n"
+    (selection-first-install-ranges '((a 1 3) (b 9 5) (c 11 14)) 'b)
+    (selection-first-align)
+    (should (equal " abX\n  abcdX\nabcX\n" (buffer-string)))
+    (should (equal '((a 2 4) (b 12 8) (c 14 17))
+                   (selection-first-test--triples)))
+    (should (equal '(2 2 2)
+                   (mapcar
+                    (lambda (selection)
+                      (save-excursion
+                        (goto-char
+                         (selection-batch-selection-directed-cursor-position
+                          selection))
+                        (current-column)))
+                    (append (selection-batch-snapshot-selections
+                             (selection-first-current-snapshot)) nil))))))
+
+(ert-deftest selection-first-align-uses-display-columns-for-tabs-and-unicode ()
+  (selection-first-test--with-buffer "\t= a\n日x= b\n"
+    (setq-local tab-width 8)
+    (selection-first-install-ranges '((a 2 3) (b 9 8)) 'b)
+    (selection-first-align)
+    (should (equal "\t= a\n日x     = b\n" (buffer-string)))
+    (should (equal '((a 2 3) (b 14 13))
+                   (selection-first-test--triples)))))
+
+(ert-deftest selection-first-align-plans-display-columns-in-owner-buffer ()
+  (selection-first-test--with-buffer "\t= a\nxx= b\n"
+    (setq-local tab-width 8)
+    (selection-first-install-ranges '((a 2 3) (b 8 9)) 'a)
+    (let ((source (selection-first-current-snapshot)) plan)
+      (with-temp-buffer
+        (setq-local tab-width 2)
+        (setq plan (selection-batch--plan-align-selection-starts source)))
+      (selection-batch-apply-plan plan))
+    (should (equal "\t= a\nxx      = b\n" (buffer-string)))
+    (should (equal '((a 2 3) (b 14 15))
+                   (selection-first-test--triples)))))
+
+(ert-deftest selection-first-align-read-only-insertion-fails-atomically ()
+  (selection-first-test--with-buffer "x = 1\nlong = 2\n"
+    (put-text-property 2 3 'read-only t)
+    (selection-first-install-ranges '((a 3 4) (b 12 13)) 'b)
+    (let ((before (selection-first-test--selection-state))
+          (text (buffer-substring (point-min) (point-max)))
+          (recipe selection-first--last-repeat-recipe))
+      (should-error (selection-first-align) :type 'user-error)
+      (should (equal text (buffer-substring (point-min) (point-max))))
+      (should (equal before (selection-first-test--selection-state)))
+      (should (equal recipe selection-first--last-repeat-recipe)))))
+
+(ert-deftest selection-first-align-ignores-read-only-on-zero-padding-edit ()
+  (selection-first-test--with-buffer "x =\nlong =\n"
+    (put-text-property 9 10 'read-only t)
+    (selection-first-install-ranges '((a 3 4) (b 10 11)) 'b)
+    (selection-first-align)
+    (should (equal "x    =\nlong =\n" (buffer-string)))
+    (should (equal '((a 6 7) (b 13 14))
+                   (selection-first-test--triples)))))
+
+(ert-deftest selection-first-align-all-zero-padding-is-read-only-safe ()
+  (selection-first-test--with-buffer "x =\ny =\n"
+    (selection-first-install-ranges '((a 3 4) (b 7 8)) 'b)
+    (setq buffer-read-only t)
+    (selection-first-align)
+    (should (equal "x =\ny =\n" (buffer-string)))
+    (should (equal '((a 3 4) (b 7 8))
+                   (selection-first-test--triples)))))
+
+(ert-deftest selection-first-gather-providers-use-current-post-edit-generation ()
+  (dolist (gather '(regexp same-all))
+    (selection-first-test--with-buffer "x = x\nlong = x\n"
+      (selection-first-install-ranges '((a 3 4) (b 12 13)) 'b)
+      (selection-first-align)
+      (pcase gather
+        ('regexp (selection-first-gather-regexp "x"))
+        ('same-all (selection-first-gather-same-all)))
+      (should (= (if (eq gather 'regexp) 3 2)
+                 (length (selection-batch-snapshot-selections
+                          (selection-first-current-snapshot))))))))
+
+(ert-deftest selection-first-gather-rejects-provider-result-after-context-change ()
+  (dolist (provider '(selection-batch-provider-regexp
+                      selection-batch-provider-current-same-text))
+    (selection-first-test--with-buffer "x = x\nlong = x\n"
+      (selection-first-install-ranges '((a 3 4) (b 12 13)) 'b)
+      (selection-first-align)
+      (let ((original (symbol-function provider))
+            (history (copy-tree selection-first--selection-history))
+            (redo (copy-tree selection-first--selection-redo))
+            (generation (selection-batch--session-generation
+                         selection-batch--session)))
+        (cl-letf (((symbol-function provider)
+                   (lambda (&rest arguments)
+                     (prog1 (apply original arguments)
+                       (let ((inhibit-modification-hooks t))
+                         (goto-char (point-min))
+                         (insert "Z"))))))
+          (should-error
+           (if (eq provider 'selection-batch-provider-regexp)
+               (selection-first-gather-regexp "x")
+             (selection-first-gather-same-all))
+           :type 'user-error))
+        (should (equal history selection-first--selection-history))
+        (should (equal redo selection-first--selection-redo))
+        (should (= generation (selection-batch--session-generation
+                               selection-batch--session)))))))
+
+(ert-deftest selection-first-gather-rejects-provider-result-after-narrowing-change ()
+  (selection-first-test--with-buffer "x x\n"
+    (selection-first-install-ranges '((a 1 2) (b 3 4)) 'a)
+    (let ((original (symbol-function 'selection-batch-provider-regexp))
+          (history (copy-tree selection-first--selection-history)))
+      (cl-letf (((symbol-function 'selection-batch-provider-regexp)
+                 (lambda (&rest arguments)
+                   (prog1 (apply original arguments)
+                     (narrow-to-region 2 (point-max))))))
+        (should-error (selection-first-gather-regexp "x") :type 'user-error))
+      (should (equal history selection-first--selection-history)))))
+
+(ert-deftest selection-first-gather-context-stamp-survives-constructor-race ()
+  (selection-first-test--with-buffer "x x\n"
+    (selection-first-install-ranges '((a 1 2) (b 3 4)) 'a)
+    (let* ((before (selection-first-current-snapshot))
+           (result (selection-batch-provider-regexp "x" 'accessible))
+           (original
+            (symbol-function 'selection-batch-provider-snapshot-in-context))
+           candidate)
+      (cl-letf (((symbol-function 'selection-batch-provider-snapshot-in-context)
+                 (lambda (provider-result source)
+                   (prog1 (funcall original provider-result source)
+                     (let ((inhibit-modification-hooks t))
+                       (goto-char (point-min))
+                       (insert "Z"))))))
+        (setq candidate
+              (selection-first--snapshot-provider-result before result)))
+      (should (= (selection-batch-snapshot-buffer-tick before)
+                 (selection-batch-snapshot-buffer-tick candidate)))
+      (should-error (selection-first-install-snapshot candidate)
+                    :type 'user-error))))
+
+(ert-deftest selection-first-align-groups-same-line-selections-by-ordinal ()
+  (selection-first-test--with-buffer "= =\nxx=\n"
+    (selection-first-install-ranges '((a 1 2) (b 3 4) (c 7 8)) 'b)
+    (selection-first-align)
+    (should (equal "  = =\nxx=\n" (buffer-string)))
+    (should (equal '((a 3 4) (b 5 6) (c 9 10))
+                   (selection-first-test--triples)))
+    (should (equal 'b (selection-batch-snapshot-primary-id
+                      (selection-first-current-snapshot))))))
+
+(ert-deftest selection-first-align-processes-each-same-line-ordinal ()
+  (selection-first-test--with-buffer
+      "a=____b=\naaaa=__b=\naa=______b=\n"
+    (selection-first-install-ranges
+     '((a 2 3) (b 8 9) (c 14 15) (d 18 19) (e 22 23) (f 30 31)) 'd)
+    (selection-first-align)
+    (should (equal
+             "a   =____b  =\naaaa=__b    =\naa  =______b=\n"
+             (buffer-string)))
+    (let ((columns
+           (mapcar
+            (lambda (selection)
+              (save-excursion
+                (goto-char
+                 (selection-batch-selection-directed-cursor-position selection))
+                (current-column)))
+            (append (selection-batch-snapshot-selections
+                     (selection-first-current-snapshot)) nil))))
+      (should (equal '(4 12 4 12 4 12) columns)))
+    (should (equal 'd (selection-batch-snapshot-primary-id
+                      (selection-first-current-snapshot))))))
+
+(ert-deftest selection-first-align-rejects-multiline-atomically ()
+  (selection-first-test--with-buffer "= =\nx\n"
+    (selection-first-install-ranges '((a 1 5) (b 5 6)) 'b)
+    (let ((before (selection-first-test--selection-state))
+          (text (buffer-string))
+          (recipe selection-first--last-repeat-recipe))
+      (should-error (selection-first-align) :type 'user-error)
+      (should (equal text (buffer-string)))
+      (should (equal before (selection-first-test--selection-state)))
+      (should (equal recipe selection-first--last-repeat-recipe)))))
+
+(ert-deftest selection-first-align-rejects-empty-selections-atomically ()
+  (selection-first-test--with-buffer "a\nlong\n"
+    (selection-first-install-ranges '((a 1 1) (b 3 3)) 'b)
+    (let ((before (selection-first-test--selection-state)))
+      (should-error (selection-first-align) :type 'user-error)
+      (should (equal before (selection-first-test--selection-state))))))
+
+(ert-deftest selection-first-align-recomputes-tabs-between-same-line-ordinals ()
+  (selection-first-test--with-buffer "=\t=\nlong=\n"
+    (selection-first-install-ranges '((a 1 2) (b 3 4) (c 9 10)) 'b)
+    (selection-first-align)
+    (should (equal "    =\t=\nlong=\n" (buffer-string)))
+    (should (equal '(4 8 4)
+                   (mapcar
+                    (lambda (selection)
+                      (save-excursion
+                        (goto-char
+                         (selection-batch-selection-directed-cursor-position
+                          selection))
+                        (current-column)))
+                    (append (selection-batch-snapshot-selections
+                             (selection-first-current-snapshot)) nil))))))
+
+(ert-deftest selection-first-align-handles-tab-inside-forward-selection ()
+  (selection-first-test--with-buffer "\tX\nabcdefghijX\n"
+    (selection-first-install-ranges '((a 1 3) (b 4 15)) 'b)
+    (selection-first-align)
+    (should (equal "  \tX\nabcdefghijX\n" (buffer-string)))
+    (should (equal '(8 10)
+                   (mapcar
+                    (lambda (selection)
+                      (save-excursion
+                        (goto-char
+                         (selection-batch-selection-directed-cursor-position
+                          selection))
+                        (current-column)))
+                    (append (selection-batch-snapshot-selections
+                             (selection-first-current-snapshot)) nil))))))
+
+(ert-deftest selection-first-align-planning-does-not-run-global-change-hooks ()
+  (selection-first-test--with-buffer "x =\nlong =\n"
+    (selection-first-install-ranges '((a 3 4) (b 10 11)) 'b)
+    (let ((called nil)
+          (hook (lambda (&rest _) (setq called t))))
+      (unwind-protect
+          (progn
+            (add-hook 'before-change-functions hook)
+            (selection-batch--plan-align-selection-starts
+             (selection-first-current-snapshot))
+            (should-not called))
+        (remove-hook 'before-change-functions hook)))))
 
 (ert-deftest selection-first-task13-repeat-and-one-undo-use-central-typed-recipe ()
   (selection-first-test--with-buffer "ab cd ef"
@@ -4524,6 +5364,144 @@
         (should-error (selection-first-forward-word-extend 1) :type 'error))
       (should (= calls 2))
       (should (equal before (selection-first-test--selection-state))))))
+
+(ert-deftest selection-first-duplicate-lines-singleton-direction-count-and-history ()
+  (selection-first-test--with-buffer "ab\ncd\nef\ngh"
+    (setq buffer-undo-list nil)
+    (selection-first-test--select 1 2)
+    (let ((text (buffer-string))
+          (undo buffer-undo-list)
+          (selection-batch-register '(kept))
+          (register-alist '((?q . "kept")))
+          (kill-ring '("kept")))
+      (selection-first-duplicate-following-lines 2)
+      (should (equal '((0 1 2) (1 4 5) (2 7 8))
+                     (selection-first-test--triples)))
+      (should (equal 2 (selection-batch-snapshot-primary-id
+                        (selection-first-current-snapshot))))
+      (should (= 1 (length selection-first--selection-history)))
+      (should (equal text (buffer-string)))
+      (should (eq undo buffer-undo-list))
+      (should (equal '(kept) selection-batch-register))
+      (should (equal '((?q . "kept")) register-alist))
+      (should (equal '("kept") kill-ring))))
+  (selection-first-test--with-buffer "abc\nABC"
+    (selection-first-install-ranges '((forward 1 3)) 'forward)
+    (selection-first-duplicate-following-lines)
+    (should (equal '((0 1 3) (1 5 7))
+                   (selection-first-test--triples))))
+  (selection-first-test--with-buffer "abc\nABC"
+    (selection-first-install-ranges '((backward 3 1)) 'backward)
+    (selection-first-duplicate-following-lines)
+    (should (equal '((0 3 1) (1 7 5))
+                   (selection-first-test--triples)))))
+
+(ert-deftest selection-first-duplicate-lines-skips-short-and-uses-height-stride ()
+  (selection-first-test--with-buffer "abcd\nx\nABCD\nWXYZ"
+    (selection-first-install-ranges '((source 4 5)) 'source)
+    (selection-first-duplicate-following-lines)
+    (should (equal '((0 4 5) (1 11 12))
+                   (selection-first-test--triples))))
+  (selection-first-test--with-buffer "ab\ncd\nef\ngh\nij\nkl"
+    (selection-first-install-ranges '((source 2 6)) 'source)
+    (selection-first-duplicate-following-lines 2)
+    (should (equal '((0 2 6) (1 8 12) (2 14 18))
+                   (selection-first-test--triples)))))
+
+(ert-deftest selection-first-duplicate-lines-plural-primary-order-ids-and-collision ()
+  (selection-first-test--with-buffer "abcd\nABCD\nwxyz\nWXYZ"
+    (selection-first-install-ranges '((5 3 4) (0 1 2)) 5)
+    (selection-first-duplicate-following-lines 2)
+    (should (equal '((0 1 2) (5 3 4) (3 6 7) (1 8 9)
+                     (4 11 12) (2 13 14))
+                   (selection-first-test--triples)))
+    (should (equal 2 (selection-batch-snapshot-primary-id
+                      (selection-first-current-snapshot))))))
+
+(ert-deftest selection-first-duplicate-preceding-lines-count-and-boundary-noop ()
+  (selection-first-test--with-buffer "ab\ncd\nef\ngh"
+    (selection-first-install-ranges '((source 10 11)) 'source)
+    (selection-first-duplicate-preceding-lines 2)
+    (should (equal '((2 4 5) (1 7 8) (0 10 11))
+                   (selection-first-test--triples)))
+    (should (equal 2 (selection-batch-snapshot-primary-id
+                      (selection-first-current-snapshot)))))
+  (dolist (command '(selection-first-duplicate-following-lines
+                     selection-first-duplicate-preceding-lines))
+    (selection-first-test--with-buffer "only"
+      (selection-first-test--select 1 2)
+      (let ((before (selection-first-test--selection-state)))
+        (funcall command)
+        (should (equal before (selection-first-test--selection-state)))))))
+
+(ert-deftest selection-first-duplicate-lines-collisions-reject-atomically ()
+  (dolist (ranges '(((a 1 2) (b 5 6))
+                    ((a 1 4) (b 6 8))))
+    (selection-first-test--with-buffer "abc\nabc\nabc"
+      (selection-first-install-ranges ranges 'a)
+      (let ((before (selection-first-test--selection-state))
+            (text (buffer-string))
+            (undo buffer-undo-list))
+        (should-error (selection-first-duplicate-following-lines)
+                      :type 'user-error)
+        (should (equal before (selection-first-test--selection-state)))
+        (should (equal text (buffer-string)))
+        (should (eq undo buffer-undo-list))))))
+
+(ert-deftest selection-first-duplicate-lines-display-narrowing-and-grammar ()
+  (selection-first-test--with-buffer "\t猫x\n\t犬x\n\t鳥x"
+    (narrow-to-region 1 9)
+    (selection-first-install-ranges '((source 2 4)) 'source)
+    (selection-first-duplicate-following-lines)
+    (should (equal '((0 2 4) (1 6 8))
+                   (selection-first-test--triples)))
+    (should (equal "\t猫x\n\t犬x\n\t鳥x"
+                   (save-restriction
+                     (widen)
+                     (buffer-substring-no-properties 1 (point-max))))))
+  (dolist (binding '(("C" . selection-first-duplicate-following-lines)
+                     ("M-C" . selection-first-duplicate-preceding-lines)))
+    (should (eq (lookup-key selection-first-normal-map (kbd (car binding)))
+                (cdr binding)))
+    (should (= 1 (length (kbd (car binding))))))
+  (let ((keys (mapcar #'car selection-first--grammar)))
+    (should (= 1 (cl-count "C" keys :test #'equal)))
+    (should (= 1 (cl-count "M-C" keys :test #'equal))))
+  (selection-first-test--with-buffer "a\nb\nc"
+    (selection-first-test--select 1 2)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "M-2 C")))
+    (should (equal '((0 1 2) (1 3 4) (2 5 6))
+                   (selection-first-test--triples))))
+  (selection-first-test--with-buffer "a\nb\nc"
+    (selection-first-test--select 5 6)
+    (save-window-excursion
+      (switch-to-buffer (current-buffer))
+      (execute-kbd-macro (kbd "M-C")))
+    (should (equal '((1 3 4) (0 5 6))
+                   (selection-first-test--triples)))))
+
+(ert-deftest selection-first-duplicate-lines-copies-newline-characters ()
+  (selection-first-test--with-buffer "ab\ncd\nef\n"
+    (selection-first-install-ranges '((newline 3 4)) 'newline)
+    (selection-first-duplicate-following-lines)
+    (should (equal '((0 3 4) (1 6 7))
+                   (selection-first-test--triples))))
+  (selection-first-test--with-buffer "ab\ncd\nef\n"
+    (selection-first-install-ranges '((line 1 4)) 'line)
+    (selection-first-duplicate-following-lines)
+    (should (equal '((0 1 4) (1 4 7))
+                   (selection-first-test--triples)))))
+
+(ert-deftest selection-first-duplicate-lines-boundary-noop-preserves-logical-order ()
+  (selection-first-test--with-buffer "a\nbc"
+    (selection-first-install-ranges '((b 4 5) (a 3 4)) 'b)
+    (let ((before (selection-first-test--selection-state))
+          (history selection-first--selection-history))
+      (selection-first-duplicate-following-lines)
+      (should (equal before (selection-first-test--selection-state)))
+      (should (eq history selection-first--selection-history)))))
 
 (provide 'selection-first-test)
 ;;; selection-first-test.el ends here

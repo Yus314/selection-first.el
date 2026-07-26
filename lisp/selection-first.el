@@ -43,7 +43,7 @@
                (:constructor selection-first--typing-episode-create))
   "Frontend ownership of one user-visible typing undo unit."
   owner kind handle initial-tick changed finalized undo-limits
-  intents before-change repeatable)
+  intents before-change repeatable source-register)
 
 (defvar-local selection-first--typing-episode nil
   "The live frontend typing episode, or nil.")
@@ -56,6 +56,9 @@
 
 (defvar selection-first--intent-recording-inhibit nil
   "Dynamically non-nil while a typed plan records its intent explicitly.")
+
+(defvar selection-first--typing-register-cache nil
+  "Dynamic per-plan cache of validated fixed register replacement vectors.")
 
 (defun selection-first--episode-add-intent (intent)
   "Append one normalized position-free INTENT to the live typing episode."
@@ -108,7 +111,7 @@
   (remove-hook 'before-change-functions #'selection-first--typing-before-change t)
   (remove-hook 'after-change-functions #'selection-first--typing-after-change t))
 
-(defun selection-first--begin-typing-episode (kind)
+(defun selection-first--begin-typing-episode (kind &optional source-register)
   "Begin a KIND typing episode in the current buffer.
 The prepared change-group handle remains inactive across command iterations."
   (when selection-first--typing-episode
@@ -123,6 +126,7 @@ The prepared change-group handle remains inactive across command iterations."
             :handle (prepare-change-group)
             :initial-tick (buffer-chars-modified-tick)
             :intents nil :repeatable t
+            :source-register source-register
             :undo-limits limits)))
       (condition-case err
           (progn
@@ -313,7 +317,10 @@ Live Emacs objects which are legitimate overlay values are retained as atoms."
                     (selection-first--typing-episode-intents episode))
             (selection-first--typing-episode-before-change copy)
             (selection-batch--plan-copy-value
-             (selection-first--typing-episode-before-change episode)))
+             (selection-first--typing-episode-before-change episode))
+            (selection-first--typing-episode-source-register copy)
+            (selection-batch--plan-copy-value
+             (selection-first--typing-episode-source-register episode)))
       copy)))
 
 (defun selection-first--publication-marker-state (marker)
@@ -760,6 +767,21 @@ A live typing episode may coexist only with `insert' or `batch-insert'."
   "Return non-nil when the live session belongs to the current buffer."
   (selection-batch-owned-by-p))
 
+(defun selection-first--enter-batch-insert-state ()
+  "Hand an owned transaction map off to plural insertion safely."
+  (unless (and selection-first--typing-episode
+               (selection-first--own-session-p))
+    (user-error "Batch insertion requires an owned typing episode"))
+  (let ((session selection-batch--session))
+    (when (selection-batch--session-transient-exit-function session)
+      (setf (selection-batch--session-suspending-p session) t)
+      (unwind-protect
+          (selection-batch--transaction-deactivate session)
+        (setf (selection-batch--session-suspending-p session) nil))))
+  (selection-first--set-state 'batch-insert)
+  (setq selection-first--batch-insert-fingerprint
+        (selection-first--batch-fingerprint)))
+
 (defun selection-first--collapse-foreign-session ()
   "Collapse a live session owned by another buffer before ownership handoff."
   (when (and (selection-batch-active-p)
@@ -1168,10 +1190,262 @@ each anchor; otherwise install an empty caret at each target."
   (interactive "p")
   (selection-first--run-line-motion 1 t count))
 
+(defun selection-first--duplicate-character-endpoints (selection)
+  "Return SELECTION's character-oriented anchor and cursor endpoints."
+  (let ((anchor (selection-batch-snapshot-selection-anchor selection))
+        (cursor (selection-batch-snapshot-selection-cursor selection)))
+    (cond
+     ((< anchor cursor) (cons anchor (1- cursor)))
+     ((> anchor cursor) (cons (1- anchor) cursor))
+     (t (cons anchor cursor)))))
+
+(defun selection-first--duplicate-line-height (endpoints)
+  "Return the inclusive logical-line height of character ENDPOINTS."
+  (save-excursion
+    (goto-char (car endpoints))
+    (let ((anchor-line (line-number-at-pos nil t)))
+      (goto-char (cdr endpoints))
+      (1+ (abs (- anchor-line (line-number-at-pos nil t)))))))
+
+(defun selection-first--duplicate-map-endpoint (position line-offset)
+  "Map character POSITION by LINE-OFFSET at its exact display column.
+Return `boundary' when the requested logical line is inaccessible, nil when
+that line lacks an actual character at the display column, and its position
+otherwise."
+  (save-excursion
+    (goto-char position)
+    (let ((column (current-column))
+          (source-line (line-number-at-pos nil t)))
+      (if (or (not (zerop (forward-line line-offset)))
+              (/= (- (line-number-at-pos nil t) source-line) line-offset))
+          'boundary
+        (move-to-column column)
+        (and (= (current-column) column)
+             (or (< (point) (line-end-position))
+                 (eq (char-after) ?\n))
+             (point))))))
+
+(defun selection-first--duplicate-candidate (selection line-offset id)
+  "Return a duplicate of SELECTION at LINE-OFFSET with ID.
+Return `boundary' or nil when either endpoint cannot be mapped."
+  (let* ((endpoints
+          (selection-first--duplicate-character-endpoints selection))
+         (mapped-anchor
+          (selection-first--duplicate-map-endpoint
+           (car endpoints) line-offset))
+         (mapped-cursor
+          (selection-first--duplicate-map-endpoint
+           (cdr endpoints) line-offset)))
+    (cond
+     ((or (eq mapped-anchor 'boundary) (eq mapped-cursor 'boundary))
+      'boundary)
+     ((or (null mapped-anchor) (null mapped-cursor)) nil)
+     (t
+      (let ((anchor (selection-batch-snapshot-selection-anchor selection))
+            (cursor (selection-batch-snapshot-selection-cursor selection)))
+        (selection-batch-snapshot-selection-create
+         :id id
+         :anchor (cond ((< anchor cursor) mapped-anchor)
+                       ((> anchor cursor) (1+ mapped-anchor))
+                       (t mapped-anchor))
+         :cursor (cond ((< anchor cursor) (1+ mapped-cursor))
+                       ((> anchor cursor) mapped-cursor)
+                       (t mapped-cursor))))))))
+
+(defun selection-first--duplicate-selection-collision-p (left right)
+  "Return non-nil when LEFT and RIGHT duplicate or overlap spatially."
+  (let ((left-begin (selection-batch-selection-beginning left))
+        (left-end (selection-batch-selection-end left))
+        (right-begin (selection-batch-selection-beginning right))
+        (right-end (selection-batch-selection-end right)))
+    (or (and (= left-begin right-begin) (= left-end right-end))
+        (and (< left-begin left-end)
+             (< right-begin right-end)
+             (< left-begin right-end)
+             (< right-begin left-end)))))
+
+(defun selection-first--duplicate-lines-transform (snapshot direction count)
+  "Duplicate SNAPSHOT selections COUNT times in logical-line DIRECTION."
+  (setq count (selection-first--normalize-count count))
+  (selection-first--assert-current-snapshot-context snapshot)
+  (with-current-buffer (selection-batch-snapshot-buffer snapshot)
+    (let* ((originals
+            (append (selection-batch-snapshot-selections snapshot) nil))
+           (used-ids
+            (mapcar #'selection-batch-snapshot-selection-id originals))
+           (next-id 0)
+           duplicates
+           primary-duplicate)
+      (cl-labels ((fresh-id ()
+                    (while (member next-id used-ids)
+                      (cl-incf next-id))
+                    (prog1 next-id
+                      (push next-id used-ids)
+                      (cl-incf next-id))))
+        (dolist (selection originals)
+          (let ((height
+                 (selection-first--duplicate-line-height
+                  (selection-first--duplicate-character-endpoints selection)))
+                (valid 0)
+                (multiple 1)
+                farthest)
+            (while (< valid count)
+              (let ((candidate
+                     (selection-first--duplicate-candidate
+                      selection (* direction height multiple) nil)))
+                (cond
+                 ((eq candidate 'boundary) (setq valid count))
+                 ((null candidate) nil)
+                 (t
+                  (setq candidate
+                        (selection-batch-snapshot-selection-create
+                         :id (fresh-id)
+                         :anchor
+                         (selection-batch-snapshot-selection-anchor candidate)
+                         :cursor
+                         (selection-batch-snapshot-selection-cursor candidate)))
+                  (push candidate duplicates)
+                  (setq farthest candidate)
+                  (cl-incf valid))))
+              (cl-incf multiple))
+            (when (and farthest
+                       (equal (selection-batch-snapshot-selection-id selection)
+                              (selection-batch-snapshot-primary-id snapshot)))
+              (setq primary-duplicate farthest)))))
+      (if (null duplicates)
+          snapshot
+        (let ((all (append originals (nreverse duplicates))))
+        (cl-loop for tail on all
+                 do (dolist (other (cdr tail))
+                      (when (selection-first--duplicate-selection-collision-p
+                             (car tail) other)
+                        (user-error
+                         "Line duplication would duplicate or overlap selections"))))
+        (setq all
+              (cl-stable-sort
+               all
+               (lambda (left right)
+                 (let ((left-begin
+                        (selection-batch-selection-beginning left))
+                       (right-begin
+                        (selection-batch-selection-beginning right)))
+                   (if (= left-begin right-begin)
+                       (< (selection-batch-selection-end left)
+                          (selection-batch-selection-end right))
+                     (< left-begin right-begin))))))
+        (selection-batch-snapshot-with-selections
+         snapshot (vconcat all)
+         (if primary-duplicate
+             (selection-batch-snapshot-selection-id primary-duplicate)
+             (selection-batch-snapshot-primary-id snapshot))))))))
+
+(defun selection-first--run-duplicate-lines (direction count)
+  "Duplicate current selections in DIRECTION using a prepared pure candidate."
+  (setq count (selection-first--normalize-count count))
+  (let* ((before (selection-first-current-snapshot))
+         (candidate
+          (selection-first--duplicate-lines-transform before direction count)))
+    (if (selection-first--snapshot-semantic-equal-p before candidate)
+        before
+      (selection-first--apply-transform
+       (lambda (current)
+         (unless (selection-first--snapshot-semantic-equal-p current before)
+           (user-error "Selection set changed while preparing line duplicates"))
+         candidate)))))
+
+(defun selection-first-duplicate-following-lines (&optional count)
+  "Keep each selection and add COUNT valid copies on following logical lines."
+  (interactive "p")
+  (selection-first--run-duplicate-lines 1 count))
+
+(defun selection-first-duplicate-preceding-lines (&optional count)
+  "Keep each selection and add COUNT valid copies on preceding logical lines."
+  (interactive "p")
+  (selection-first--run-duplicate-lines -1 count))
+
+(defun selection-first-project-following-lines (&optional count)
+  "Project selections onto COUNT following lines, padding short lines."
+  (interactive "p")
+  (selection-first--call-batch-command
+   (lambda () (selection-batch-project-lines 'following (or count 1))) t t))
+
+(defun selection-first-project-preceding-lines (&optional count)
+  "Project selections onto COUNT preceding lines, padding short lines."
+  (interactive "p")
+  (selection-first--call-batch-command
+   (lambda () (selection-batch-project-lines 'preceding (or count 1))) t t))
+
+(defun selection-first--parse-projection-step-spec (spec)
+  "Parse data-only projection SPEC as (COLUMN-STEP LINE-STRIDE)."
+  (unless (and (stringp spec) (<= (length spec) 64)
+               (string-match
+                "\\`\\([+-]?[0-9]+\\)\\(?::\\([0-9]+\\)\\)?\\'" spec))
+    (user-error "Projection step must be COLUMN_STEP[:LINE_STRIDE]"))
+  (let ((column-step (string-to-number (match-string 1 spec)))
+        (line-stride
+         (if (match-string 2 spec) (string-to-number (match-string 2 spec)) 1)))
+    (unless (> line-stride 0)
+      (user-error "Projection line stride must be positive"))
+    (list column-step line-stride)))
+
+(defun selection-first-project-following-lines-offset
+    (count column-step &optional line-stride)
+  "Project onto COUNT following lines with COLUMN-STEP and LINE-STRIDE."
+  (interactive
+   (let ((step
+          (selection-first--parse-projection-step-spec
+           (selection-first--read-string
+            "Display-column step[:logical-line stride]: "))))
+     (list (prefix-numeric-value current-prefix-arg) (car step) (cadr step))))
+  (selection-first--call-batch-command
+   (lambda ()
+      (selection-batch-project-lines
+       'following count column-step (or line-stride 1)))
+   t t))
+
+(defun selection-first-project-preceding-lines-offset
+    (count column-step &optional line-stride)
+  "Project onto COUNT preceding lines with COLUMN-STEP and LINE-STRIDE."
+  (interactive
+   (let ((step
+          (selection-first--parse-projection-step-spec
+           (selection-first--read-string
+            "Display-column step[:logical-line stride]: "))))
+     (list (prefix-numeric-value current-prefix-arg) (car step) (cadr step))))
+  (selection-first--call-batch-command
+   (lambda ()
+      (selection-batch-project-lines
+       'preceding count column-step (or line-stride 1)))
+   t t))
+
 (defun selection-first-reverse ()
   "Reverse every selection direction."
   (interactive)
   (selection-first--apply-transform #'selection-batch-transform-reverse))
+
+(defun selection-first-match-pair-forward ()
+  "Select through the next raw matching delimiter pair."
+  (interactive)
+  (selection-first--apply-transform
+   #'selection-batch-transform-match-pair 'forward nil))
+
+(defun selection-first-match-pair-backward ()
+  "Select through the previous raw matching delimiter pair."
+  (interactive)
+  (selection-first--apply-transform
+   #'selection-batch-transform-match-pair 'backward nil))
+
+(defun selection-first-match-pair-forward-extend ()
+  "Extend through the next raw matching delimiter pair."
+  (interactive)
+  (selection-first--apply-transform
+   #'selection-batch-transform-match-pair 'forward t))
+
+(defun selection-first-match-pair-backward-extend ()
+  "Extend through the previous raw matching delimiter pair."
+  (interactive)
+  (selection-first--apply-transform
+   #'selection-batch-transform-match-pair 'backward t))
 
 (defun selection-first-split-lines ()
   "Split every selection into logical-line content selections."
@@ -1260,14 +1534,19 @@ each anchor; otherwise install an empty caret at each target."
   (interactive)
   (selection-first--rotate-primary t))
 
+(defun selection-first--snapshot-provider-result (before result)
+  "Snapshot provider RESULT only if BEFORE still describes the live context."
+  (selection-batch-provider-snapshot-in-context result before))
+
 (defun selection-first-gather-same-all ()
   "Select every occurrence equal to the current primary selection."
   (interactive)
   (let* ((limit (selection-first--valid-history-limit))
          (before (selection-first-current-snapshot))
          (candidate
-          (selection-batch-provider-snapshot
-           (selection-batch-provider-current-same-text 'all)))
+           (selection-first--snapshot-provider-result
+            before
+            (selection-batch-provider-current-same-text 'all)))
          (after (selection-first-install-snapshot candidate)))
     (selection-first--record-selection-transition before after limit)
     after))
@@ -1279,8 +1558,8 @@ each anchor; otherwise install an empty caret at each target."
   (let* ((limit (selection-first--valid-history-limit))
          (before (selection-first-current-snapshot))
          (candidate
-          (selection-batch-provider-snapshot
-           (selection-batch-provider-regexp regexp 'accessible)))
+           (selection-first--snapshot-provider-result
+            before (selection-batch-provider-regexp regexp 'accessible)))
          (after (selection-first-install-snapshot candidate)))
     (selection-first--record-selection-transition before after limit)
     after))
@@ -1303,6 +1582,18 @@ each anchor; otherwise install an empty caret at each target."
   (unless (selection-first--own-session-p)
     (selection-batch-install-snapshot (selection-first-current-snapshot) t))
   (selection-batch-current-snapshot))
+
+(defun selection-first--snapshot-text-vector (snapshot source)
+  "Return SNAPSHOT contents as a defensive typed vector labelled SOURCE."
+  (let ((selections (append (selection-batch-snapshot-selections snapshot) nil)))
+    (selection-batch-text-vector-create
+     :values
+     (vconcat
+      (mapcar (lambda (selection)
+                (selection-batch--operator-text snapshot selection))
+              selections))
+     :primary-index (selection-batch--operator-primary-index snapshot)
+     :metadata (list :source source))))
 
 (defun selection-first--restore-history-snapshot (target)
   "Restore selection-only TARGET against the unchanged current buffer."
@@ -1386,7 +1677,10 @@ Optionally DEMOTE-SINGLE.  Clear selection history on a HISTORY-BARRIER."
   (let ((created (not (selection-first--own-session-p)))
         committed)
     (selection-first--materialize-session)
-    (selection-first--begin-typing-episode 'change)
+    (selection-first--begin-typing-episode
+     'change
+     (selection-first--snapshot-text-vector
+      (selection-batch-current-snapshot) 'selection-contents))
     (condition-case err
         (progn
           (let ((selection-first--intent-recording-inhibit t))
@@ -1407,9 +1701,7 @@ Optionally DEMOTE-SINGLE.  Clear selection history on a HISTORY-BARRIER."
                 (goto-char position)
                 (deactivate-mark)
                 (selection-first--set-state 'insert))
-            (selection-first--set-state 'batch-insert)
-            (setq selection-first--batch-insert-fingerprint
-                  (selection-first--batch-fingerprint))))
+            (selection-first--enter-batch-insert-state)))
       ((error quit)
        (if committed
            (condition-case nil
@@ -1437,6 +1729,20 @@ Optionally DEMOTE-SINGLE.  Clear selection history on a HISTORY-BARRIER."
   (if (selection-first--own-session-p)
       (selection-batch-read-regexp prompt)
     (read-regexp prompt)))
+
+(defun selection-first--read-batch-string (prompt)
+  "Read a safe PROMPT string and restore a still-owned batch insertion state."
+  (unless (and (eq selection-first--state 'batch-insert)
+               selection-first--typing-episode
+               (selection-first--own-session-p))
+    (user-error "Batch prompt requires an owned typing episode"))
+  (unwind-protect
+      (selection-first--read-string prompt)
+    (when (and selection-first-mode
+               (eq selection-first--state 'batch-insert)
+               selection-first--typing-episode
+               (selection-first--own-session-p))
+      (selection-first--enter-batch-insert-state))))
 
 (defun selection-first--read-character (prompt)
   "Read exactly one committed character with PROMPT at a safe boundary."
@@ -1753,8 +2059,30 @@ normalized half-open end.  Empty selections retain their caret position."
       (selection-batch-selection-beginning selection)
     (selection-batch-selection-end selection)))
 
-(defun selection-first--typing-span (selection kind intents count)
-  "Return (RANGE REPLACEMENT) for SELECTION after typed INTENTS COUNT times."
+(defun selection-first--typing-register-intent-value
+    (intent source selection index selection-count)
+  "Resolve register INTENT for SELECTION at INDEX in SOURCE."
+  (pcase intent
+    (`(register selection-index) (number-to-string (1+ index)))
+    (`(register selection-sequence ,start ,step ,width)
+     (selection-first--format-sequence-number
+      (+ start (* index step)) width))
+    (`(register selection-contents)
+     (selection-batch--operator-text source selection))
+    (`(register ,register)
+     (let ((values (and selection-first--typing-register-cache
+                        (gethash register selection-first--typing-register-cache))))
+       (unless values
+         (setq values
+               (selection-first--typing-register-values register selection-count))
+         (when selection-first--typing-register-cache
+           (puthash register values selection-first--typing-register-cache)))
+       (nth index values)))
+    (_ (user-error "Unsupported typing register intent: %S" intent))))
+
+(defun selection-first--typing-span
+    (source selection index selection-count kind intents count)
+  "Return (RANGE REPLACEMENT) for one SOURCE SELECTION after typed INTENTS."
   (let* ((base-beginning (selection-batch-selection-beginning selection))
          (base-end (selection-batch-selection-end selection))
          (target (pcase kind
@@ -1781,6 +2109,12 @@ normalized half-open end.  Empty selections retain their caret position."
            (setq payload (concat (substring payload 0 cursor) "\n"
                                  (substring payload cursor))
                  cursor (1+ cursor)))
+          (`(register . ,_)
+           (let ((text (selection-first--typing-register-intent-value
+                        intent source selection index selection-count)))
+             (setq payload (concat (substring payload 0 cursor) text
+                                   (substring payload cursor))
+                   cursor (+ cursor (length text)))))
           (`(backward-delete ,amount)
            (unless (and (integerp amount) (> amount 0))
              (user-error "Typing delete count must be positive"))
@@ -1819,10 +2153,12 @@ normalized half-open end.  Empty selections retain their caret position."
          (intents (selection-batch-recipe-arguments recipe))
          (count (selection-batch-recipe-count recipe))
          (sources (append (selection-batch-snapshot-selections source) nil))
-         (spans (mapcar (lambda (selection)
-                          (selection-first--typing-span
-                           selection kind intents count))
-                        sources))
+         (source-count (length sources))
+         (selection-first--typing-register-cache (make-hash-table :test #'eq))
+         (spans (cl-loop for selection in sources for index from 0
+                         collect (selection-first--typing-span
+                                  source selection index source-count
+                                  kind intents count)))
          (ranges (mapcar #'car spans))
          (replacements (mapcar #'cadr spans))
          (entries
@@ -1894,11 +2230,12 @@ normalized half-open end.  Empty selections retain their caret position."
        (or (eq (selection-batch-recipe-adapter-id recipe)
                'selection-first-typing)
            (memq (selection-batch-recipe-operator recipe)
-                 '(delete change replace uppercase lowercase capitalize swap-case
+                 '(delete change replace capture-template-replace
+                   uppercase lowercase capitalize swap-case
                    replace-characters insert-before insert-after paste
                    paste-before paste-after insert-line-beginning insert-line-end
                    open-line-above open-line-below trim-whitespace join-lines
-                   indent-lines unindent-lines yank-delete)))))
+                   align-selection-starts indent-lines unindent-lines yank-delete)))))
 
 (defun selection-first-repeat ()
   "Repeat the last typed semantic recipe once against the current snapshot."
@@ -1918,6 +2255,16 @@ normalized half-open end.  Empty selections retain their caret position."
   (interactive (list (selection-first--read-string "Replace with: ")))
   (selection-first--call-batch-command
    (lambda () (selection-batch-replace string)) t t))
+
+(defun selection-first-capture-template-replace (regexp template)
+  "Replace every selection by full-match REGEXP capture TEMPLATE."
+  (interactive
+   (list (selection-first--read-regexp "Replace regexp in each selection: ")
+         (selection-first--read-string "Replacement template: ")))
+  (selection-first--call-batch-command
+   (lambda ()
+     (selection-batch-capture-template-replace regexp template))
+   t t))
 
 (defun selection-first-paste ()
   "Paste the typed vector register over the current set."
@@ -1940,12 +2287,17 @@ normalized half-open end.  Empty selections retain their caret position."
 (selection-first--define-batch-operator
  selection-first-paste-after selection-batch-paste-after
  "Paste the typed vector after selections without replacing them.")
-(selection-first--define-batch-operator
- selection-first-open-line-above selection-batch-open-line-above
- "Open one empty line above every containing line.")
-(selection-first--define-batch-operator
- selection-first-open-line-below selection-batch-open-line-below
- "Open one empty line below every containing line.")
+(defun selection-first-open-line-above (&optional count)
+  "Open COUNT empty lines above every containing line."
+  (interactive "p")
+  (selection-first--call-batch-command
+   (lambda () (selection-batch-open-line-above count)) t t))
+
+(defun selection-first-open-line-below (&optional count)
+  "Open COUNT empty lines below every containing line."
+  (interactive "p")
+  (selection-first--call-batch-command
+   (lambda () (selection-batch-open-line-below count)) t t))
 (selection-first--define-batch-operator
  selection-first-trim-whitespace selection-batch-trim-whitespace
  "Trim surrounding whitespace in every selection.")
@@ -1953,8 +2305,43 @@ normalized half-open end.  Empty selections retain their caret position."
  selection-first-join-lines selection-batch-join-lines
  "Join line breaks inside every selection.")
 (selection-first--define-batch-operator
+ selection-first-align selection-batch-align-selection-starts
+ "Align directed cursor characters by same-line spatial ordinal.")
+(selection-first--define-batch-operator
  selection-first-yank-delete selection-batch-yank-delete
  "Copy the typed vector and delete selections atomically.")
+
+(defun selection-first-reshape-register (&optional shape template)
+  "Reshape, sort, or permute the typed register without changing the set.
+SHAPE and TEMPLATE use `selection-batch-reshape-register' semantics."
+  (interactive
+   (let ((shape
+          (selection-first--read-string
+            "Vector shape (c:N, r:N, s:{n,l}:{a,d}, or p:{f,b}): ")))
+     (list shape
+            (unless (or (string-prefix-p "s:" shape)
+                        (string-prefix-p "p:" shape))
+              (selection-first--read-string "Row template: ")))))
+  (let* ((before (selection-first--publication-state))
+         (expected (copy-sequence before))
+         (handle (prepare-change-group))
+         result condition)
+    (activate-change-group handle)
+    (condition-case err
+        (progn
+          (setq result (selection-batch-reshape-register shape template))
+          (plist-put expected :backend-register
+                     (selection-batch--plan-copy-value result))
+          (unless (selection-first--publication-state-equal-p expected nil)
+            (user-error
+             "A watcher mutated selection-first vector reshape state"))
+          (accept-change-group handle))
+      ((error quit)
+       (setq condition err)
+       (cancel-change-group handle)
+       (selection-first--restore-publication-state before nil)))
+    (when condition (signal (car condition) (cdr condition)))
+    result))
 
 (defun selection-first-replace-characters (&optional character)
   "Replace every selected character with one prompted CHARACTER."
@@ -2109,7 +2496,9 @@ raw caret position."
                 ;; are still intact.  A signalling prepare is therefore a
                 ;; semantic no-op, just as it is for plural insertion.
                 (selection-first--begin-typing-episode
-                 (if insert-p 'insert 'append))
+                 (if insert-p 'insert 'append)
+                 (selection-first--snapshot-text-vector
+                  snapshot 'selection-contents))
                 (setq episode selection-first--typing-episode)
                 (when owned-session-p (selection-batch-collapse))
                 (goto-char
@@ -2137,14 +2526,14 @@ raw caret position."
               ;; Preparation owns no semantic/frontend transition, so a
               ;; signalling prepare leaves the exact directed set untouched.
               (selection-first--begin-typing-episode
-               (if insert-p 'insert 'append))
+               (if insert-p 'insert 'append)
+               (selection-first--snapshot-text-vector
+                snapshot 'selection-contents))
               (setq episode selection-first--typing-episode)
               (selection-first--apply-transform
                #'selection-first--batch-endpoint-transform insert-p)
               (selection-first--clear-selection-history)
-              (selection-first--set-state 'batch-insert)
-              (setq selection-first--batch-insert-fingerprint
-                    (selection-first--batch-fingerprint)))
+              (selection-first--enter-batch-insert-state))
           ((error quit)
            (selection-first--discard-typing-episode episode)
            (signal (car err) (cdr err))))))))
@@ -2212,6 +2601,128 @@ invoke or replay `self-insert-command'."
                 (selection-first--own-session-p))
            ;; Atomic rollback advances Emacs' monotonic modification tick even
            ;; though it restored the owned session and all buffer contents.
+           (setq selection-first--batch-insert-fingerprint
+                 (selection-first--batch-fingerprint))
+         (selection-first--discard-typing-episode
+          selection-first--typing-episode)
+         (selection-first--set-state 'normal))
+       (signal (car err) (cdr err))))))
+
+(defun selection-first--typing-register-values (register count)
+  "Resolve typed REGISTER to COUNT broadcast or pairwise insertion values."
+  (setq register (selection-batch--require-text-vector register))
+  (let ((values (append (selection-batch-text-vector-values register) nil)))
+    (cond ((= (length values) 1) (make-list count (car values)))
+          ((= (length values) count) values)
+          (t (user-error "Cannot insert %d register values at %d carets"
+                         (length values) count)))))
+
+(defun selection-first--format-sequence-number (number width)
+  "Format integer NUMBER with optional minimum zero-padding WIDTH."
+  (let* ((negative (< number 0))
+         (digits (number-to-string (abs number)))
+         (prefix (if negative "-" ""))
+         (padding (if width
+                      (max 0 (- width (length prefix) (length digits)))
+                    0)))
+    (concat prefix (make-string padding ?0) digits)))
+
+(defun selection-first--parse-numeric-sequence-spec (spec)
+  "Parse data-only numeric sequence SPEC as (START STEP WIDTH).
+SPEC has syntax START[:STEP[:WIDTH]].  STEP must be nonzero; WIDTH, when
+present, is a positive minimum field width no greater than 1024."
+  (unless (and (stringp spec) (<= (length spec) 128)
+               (string-match
+                "\\`\\([+-]?[0-9]+\\)\\(?::\\([+-]?[0-9]+\\)\\)?\\(?::\\([0-9]+\\)\\)?\\'"
+                spec))
+    (user-error "Numeric sequence must be START[:STEP[:WIDTH]]"))
+  (let* ((start (string-to-number (match-string 1 spec)))
+         (step-text (match-string 2 spec))
+         (width-text (match-string 3 spec))
+         (step (if step-text (string-to-number step-text) 1))
+         (width (and width-text (string-to-number width-text))))
+    (when (= step 0)
+      (user-error "Numeric sequence step must be nonzero"))
+    (when (and width (not (<= 1 width 1024)))
+      (user-error "Numeric sequence width must be between 1 and 1024"))
+    (list start step width)))
+
+(defun selection-first--batch-register (name source &optional sequence)
+  "Resolve register NAME for batch-insert SOURCE as a typed text vector."
+  (let* ((selections (selection-batch-snapshot-selections source))
+         (count (length selections))
+         (primary-index (selection-batch--operator-primary-index source)))
+    (pcase name
+      (?#
+       (selection-batch-text-vector-create
+        :values (vconcat (cl-loop for index from 1 to count
+                                  collect (number-to-string index)))
+        :primary-index primary-index :metadata '(:source selection-index)))
+      (?n
+       (unless (and (listp sequence) (= (length sequence) 3))
+         (user-error "Numeric sequence register requires a valid specification"))
+       (pcase-let ((`(,start ,step ,width) sequence))
+         (selection-batch-text-vector-create
+          :values
+          (vconcat
+           (cl-loop for index from 0 below count
+                    collect (selection-first--format-sequence-number
+                             (+ start (* index step)) width)))
+          :primary-index primary-index
+          :metadata (list :source 'selection-sequence
+                          :start start :step step :width width))))
+      (?.
+       (or (and selection-first--typing-episode
+                (selection-first--typing-episode-source-register
+                 selection-first--typing-episode))
+           (user-error "The typing episode has no source selection contents")))
+      (?\" (selection-batch--require-text-vector selection-batch-register))
+      (_ (user-error "Unsupported insert register: %c" name)))))
+
+(defun selection-first-batch-insert-register (&optional name sequence-spec)
+  "Insert special or typed register NAME pairwise at all batch carets.
+Supported names are `#' for one-based selection indices, `.' for the source
+selection contents, `n' for a prompted numeric sequence, and `\"' for
+`selection-batch-register'."
+  (interactive
+   (let ((event (read-char-exclusive "Insert register (#, n, ., or quote): ")))
+     (when (= event 27) (signal 'quit nil))
+     (list event
+           (and (= event ?n)
+                (selection-first--read-batch-string
+                 "Numeric sequence START[:STEP[:WIDTH]]: ")))))
+  (unless (characterp name)
+    (user-error "Insert register name must be one character"))
+  (let* ((sequence (and (= name ?n)
+                        (selection-first--parse-numeric-sequence-spec
+                         sequence-spec)))
+         (source (selection-first--require-batch-insert))
+         (register (selection-first--batch-register name source sequence))
+         (values (selection-first--typing-register-values
+                  register (length (selection-batch-snapshot-selections source))))
+         (intent (pcase name
+                   (?# '(register selection-index))
+                   (?n (cons 'register (cons 'selection-sequence sequence)))
+                   (?. '(register selection-contents))
+                   (?\" (list 'register register))))
+         (expected (selection-first--publication-state nil))
+         (plan (selection-batch--plan-caret-insert-values source values)))
+    (condition-case err
+        (let ((selection-batch--plan-transaction-participants
+               (cons
+                (cons
+                 (lambda ()
+                   (selection-first--batch-record-success
+                    (selection-batch-current-snapshot) intent)
+                   (selection-first--clear-selection-history))
+                 (lambda ()
+                   (selection-first--restore-publication-state expected nil)))
+                selection-batch--plan-transaction-participants))
+              (selection-first--intent-recording-inhibit t))
+          (selection-batch-apply-plan plan))
+      ((error quit)
+       (if (and (eq selection-first--state 'batch-insert)
+                (selection-first--own-session-p))
            (setq selection-first--batch-insert-fingerprint
                  (selection-first--batch-fingerprint))
          (selection-first--discard-typing-episode
@@ -2549,6 +3060,12 @@ post-install publication hook fails."
     ("N" selection-first-forward-char-extend "Extend" "Extend cursor forward")
     ("T" selection-first-previous-line-extend "Extend" "Extend to previous logical line")
     ("S" selection-first-next-line-extend "Extend" "Extend to next logical line")
+    ("C" selection-first-duplicate-following-lines "Selection" "Duplicate on following logical lines")
+    ("M-C" selection-first-duplicate-preceding-lines "Selection" "Duplicate on preceding logical lines")
+    ("C-M-c" selection-first-project-following-lines "Selection" "Project on following lines, padding short lines")
+    ("C-M-S-c" selection-first-project-preceding-lines "Selection" "Project on preceding lines, padding short lines")
+    ("C-M-n" selection-first-project-following-lines-offset "Selection" "Project diagonally on following lines")
+    ("C-M-p" selection-first-project-preceding-lines-offset "Selection" "Project diagonally on preceding lines")
     ("b" selection-first-backward-word "Move" "Select to previous word boundary")
     ("w" selection-first-forward-word "Move" "Select to next word boundary")
     ("B" selection-first-backward-word-extend "Extend" "Extend to previous word boundary")
@@ -2568,6 +3085,10 @@ post-install publication hook fails."
     ("m" selection-first-merge-overlapping "Selection" "Merge overlapping selections")
     ("M-m" selection-first-merge-contiguous "Selection" "Merge overlapping or contiguous selections")
     (";" selection-first-reverse "Selection" "Reverse anchor and cursor")
+    (")" selection-first-match-pair-forward "Selection" "Select next raw matching pair")
+    ("(" selection-first-match-pair-backward "Selection" "Select previous raw matching pair")
+    ("M-)" selection-first-match-pair-forward-extend "Selection" "Extend to next raw matching pair")
+    ("M-(" selection-first-match-pair-backward-extend "Selection" "Extend to previous raw matching pair")
     ("]" selection-first-primary-next "Selection" "Next primary (wrap)")
     ("[" selection-first-primary-previous "Selection" "Previous primary (wrap)")
     ("c" selection-first-change "Insert" "Delete selections and enter insertion")
@@ -2601,6 +3122,8 @@ post-install publication hook fails."
     ("Y" selection-first-paste-after "Operate" "Paste vector after selections")
     ("M-y" selection-first-paste-before "Operate" "Paste vector before selections")
     ("r" selection-first-replace "Operate" "Replace selections with fixed text")
+    ("M-R" selection-first-capture-template-replace "Operate" "Replace full-selection regexp captures")
+    ("M-t" selection-first-reshape-register "Operate" "Reshape typed text-vector register")
     ("R" selection-first-replace-characters "Operate" "Replace every selected character")
     ("~" selection-first-swap-case "Operate" "Swap case in selections")
     ("M-i" selection-first-insert-line-beginning "Operate" "Insert at containing line beginnings")
@@ -2609,6 +3132,7 @@ post-install publication hook fails."
     ("o" selection-first-open-line-below "Operate" "Open line below")
     ("_" selection-first-trim-whitespace "Operate" "Trim selected whitespace")
     ("J" selection-first-join-lines "Operate" "Join selected lines")
+    ("&" selection-first-align "Operate" "Align directed cursor characters")
     (">" selection-first-indent-lines "Operate" "Indent containing lines")
     ("<" selection-first-unindent-lines "Operate" "Unindent containing lines")
     ("M-p" selection-first-yank-delete "Operate" "Copy vector and delete")
@@ -2655,6 +3179,7 @@ post-install publication hook fails."
   "Return non-nil when COMMAND is supported by batch-insert."
   (memq command '(selection-first-batch-self-insert
                   selection-first-batch-newline
+                  selection-first-batch-insert-register
                   selection-first-batch-delete-backward
                   selection-first-batch-delete-forward
                   selection-first-abort-batch-insert
@@ -2738,7 +3263,46 @@ afterward if they changed source text."
             (define-key prefix-map (kbd suffix) command)))))
     (define-key map [remap self-insert-command]
                 #'selection-first-undefined-key)
+    ;; This event is a batch-only explicit commit.  Bind it in normal state so
+    ;; command-loop runners cannot accept it as a silent undefined no-op.
+    (define-key map (kbd "M-RET") #'selection-first-undefined-key)
     map))
+
+(defvar selection-first--transaction-key-bindings nil
+  "Transaction key bindings currently owned by the selection-first frontend.")
+
+(defvar selection-first--transaction-remaps nil
+  "Transaction command remaps currently owned by the selection-first frontend.")
+
+(defun selection-first--uninstall-transaction-grammar ()
+  "Remove only transaction grammar entries installed by this frontend."
+  (dolist (entry selection-first--transaction-key-bindings)
+    (when (eq (lookup-key selection-batch--transaction-map (car entry))
+              (cdr entry))
+      (define-key selection-batch--transaction-map (car entry) nil)))
+  (dolist (command selection-first--transaction-remaps)
+    (let ((key (vector 'remap command)))
+      (when (eq (lookup-key selection-batch--transaction-map key) command)
+        (define-key selection-batch--transaction-map key nil))))
+  (setq selection-first--transaction-key-bindings nil
+        selection-first--transaction-remaps nil))
+
+(defun selection-first--install-transaction-grammar ()
+  "Mirror the closed frontend grammar into the private transaction map."
+  (selection-first--uninstall-transaction-grammar)
+  (dolist (entry selection-first--grammar)
+    (let ((key (kbd (car entry)))
+          (command (cadr entry)))
+      ;; Backend-owned q/C-g/undo bindings intentionally have stronger
+      ;; teardown semantics and must not become frontend-owned.
+      (unless (lookup-key selection-batch--transaction-map key)
+        (define-key selection-batch--transaction-map key command)
+        (push (cons key command) selection-first--transaction-key-bindings))
+      (when (and (commandp command)
+                 (not (lookup-key selection-batch--transaction-map
+                                  (vector 'remap command))))
+        (selection-batch-register-transaction-command command)
+        (push command selection-first--transaction-remaps)))))
 
 (defun selection-first--initialize-grammar-state ()
   "Rebuild every runtime artifact derived from the canonical grammar."
@@ -2761,25 +3325,17 @@ afterward if they changed source text."
           (define-key map (kbd "<backspace>") #'selection-first-batch-delete-backward)
           (define-key map (kbd "C-d") #'selection-first-batch-delete-forward)
           (define-key map (kbd "<delete>") #'selection-first-batch-delete-forward)
+          (define-key map (kbd "C-r") #'selection-first-batch-insert-register)
           (define-key map (kbd "<escape>") #'selection-first-exit-batch-insert)
+          (define-key map (kbd "M-RET") #'selection-first-exit-batch-insert)
           (define-key map (kbd "C-g") #'selection-first-abort-batch-insert)
           map)
         selection-first--batch-emulation-alist
         `((selection-first--batch-insert-active .
-           ,selection-first-batch-insert-map))))
+           ,selection-first-batch-insert-map)))
+  (selection-first--install-transaction-grammar))
 
 (selection-first--initialize-grammar-state)
-
-;; Regexp search remains a normal-state family while a plural SelectionSet
-;; owns the backend transaction map; bind the same one-event grammar there so
-;; the prompt cannot first collapse the set.
-(dolist (entry
-         '(("/" . selection-first-search-regexp-forward)
-           ("M-/" . selection-first-search-regexp-backward)
-           ("C-/" . selection-first-search-regexp-forward-extend)
-           ("C-M-/" . selection-first-search-regexp-backward-extend)
-           ("M-r" . selection-first-repeat-regexp-search)))
-  (define-key selection-batch--transaction-map (kbd (car entry)) (cdr entry)))
 
 (defun selection-first--print-help ()
   "Print the canonical grammar to `standard-output'."
@@ -2915,7 +3471,8 @@ re-signalled after cleanup finishes."
          (setq emulation-mode-map-alists
                (delq 'selection-first--emulation-alist
                      (delq 'selection-first--batch-emulation-alist
-                           emulation-mode-map-alists))))))
+                           emulation-mode-map-alists)))))
+      (attempt #'selection-first--uninstall-transaction-grammar))
     (when first-error (signal (car first-error) (cdr first-error)))
     nil))
 

@@ -4,13 +4,22 @@ This harness maintains a finite inventory of required editing tasks. It does **n
 
 ## Honest coverage states
 
-The current corpus has 86 required cases (the prior 84 plus explicit inner and
-whole grave-quoted-string contracts):
+The current corpus has 88 required cases (the prior 86 plus exact following-
+and preceding-line duplication contracts):
 
-- **44 specified and executable contracts**: the prior forty-three plus the strict selection-only primary-rotation contract;
+- **46 specified and executable contracts**: the prior forty-four plus strict following- and preceding-line duplication contracts;
 - **42 provisional requirements**: visible, release-blocking task names whose fixtures, variant coverage, exact outcomes, comparator sequences, and shortest-known evidence have not yet been specified and reviewed.
 
-Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 44 executable counts and separately reports `provisional_requirements: 42`.
+Provisional requirements deliberately contain no event sequence, count, delta, fixture, oracle, minimality approval, or review revision. They are not “documentation-reviewed cases” and do not support a parity claim. Report output publishes only the 46 executable counts and separately reports `provisional_requirements: 42`.
+
+The `duplicate-following-lines` and `duplicate-preceding-lines` contracts use
+mixed forward/backward selections and a non-first primary.  `C` and `M-C` each
+attain one event, as do pinned Kakoune `C` and `<a-C>`, with strict bytes,
+spatial ranges, selected text, directions, primary, register, and selection-undo
+agreement.  Both implementations move primary to the original primary's new
+copy.  Collision behavior is deliberately outside this common contract:
+Kakoune merges overlaps, while selection-first rejects duplicate or overlapping
+results atomically to preserve its SelectionSet invariant.
 
 The promoted `rotate-primary` forward contract uses the portable fixture
 `AL--BETA--ccc--DELTA!\n` and three non-overlapping, unequal-length selections:
@@ -346,7 +355,119 @@ Changing a specified event, fixture, or expected state therefore fails report mo
 
 Every observable is `strict`, `semantic`, or `ignored` with a reason. Kakoune frontend mode is currently ignored because it is not reliably extracted; output never presents a fabricated measured mode. The registered `directed-cursor-locations` pure oracle has direction-aware raw-state tests for both editor representations, including one-character, wider, BOF/EOL/EOF, backward, and Unicode character-offset examples. No current executable contract uses semantic equivalence. Until reliable raw semantic state (including primary identity) is exported by both runners, schema validation rejects every semantic corpus record rather than accepting an unexercised claim.
 
-JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Each executable record publishes both complete event arrays, counts and delta, modifier and prefix diagnostics for both editors, both executable provenance values, and each editor's minimality status, basis, comparator revision, and review revision. An absent independent review is encoded as JSON `null`, never invented. The result digest binds the record to the executable semantic manifest. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 44 executable records currently have zero positive deltas. The summary is `required_inventory: 86`, `specified: 44`, `provisional_requirements: 42`, and `positive_deltas: 0`. Thus `metric_gate` passes while `parity_claim` and `release_gate` remain blocked by the 42 visible requirements. The dedicated table command renders the same records without contaminating JSONL consumers.
+JSON Lines use schema `selection-first-command-golf-v1` and omit fixture payloads, selected text, prompts, and register contents. Each executable record publishes both complete event arrays, counts and delta, modifier and prefix diagnostics for both editors, both executable provenance values, and each editor's minimality status, basis, comparator revision, and review revision. An absent independent review is encoded as JSON `null`, never invented. The result digest binds the record to the executable semantic manifest. Modifier classification uses one explicit canonical US-keyboard event-token table, including shifted symbols such as `~`, `<percent>`, and `_`; physical DVP ergonomics remains a separate human gate. The 46 executable records currently have zero positive deltas. The summary is `required_inventory: 88`, `specified: 46`, `provisional_requirements: 42`, and `positive_deltas: 0`. Thus `metric_gate` passes while `parity_claim` and `release_gate` remain blocked by the 42 visible requirements. The dedicated table command renders the same records without contaminating JSONL consumers.
+
+## External Vimgolf inventory
+
+The upstream-style corpus at `GOLF_DIR` (default `~/golf`) is an optional E2E
+measurement layer, not part of the 88-requirement command-golf corpus and not a
+Nix source input.  Use:
+
+```sh
+make vimgolf-inventory
+make vimgolf-run
+```
+
+`vimgolf-inventory` validates every challenge directory, hashes `in`, `out`,
+and `cmd`, counts one event per literal character or `<...>` token, and emits
+JSONL without payload text.  It requires the exact mapped `<space>q` suffix and
+reports those two save/exit events separately.  The fixture mapping explicitly
+sets buffer-local `finaleol` to `present` before writing: every expected corpus
+output has a final newline, while one input does not, and Kakoune 2026 otherwise
+preserves that absence.  Reviewed selection-first translations live in the
+data-only `test/selection-first-vimgolf-manifest.json`.  Each record binds the
+challenge ID and complete event-token array to the exact `in`, `out`, and `cmd`
+digests and declares the `final-bytes-only` oracle; the runner derives the event
+count.  Duplicate or unknown IDs, stale or missing digests, malformed tokens,
+native escape hatches, and save/exit events fail closed.  Challenges absent from
+the manifest remain visible as `unsupported`; no sequence or score is inferred
+from primitive command-golf cases.
+
+The default manifest is also checked against the complete ID ledger in
+`test/selection-first-vimgolf-required-ids.txt`, so deleting an admitted case
+cannot silently turn it into `unsupported` while leaving `vimgolf-run` green.
+Override manifests may intentionally describe a subset for disposable probes;
+set `SELECTION_FIRST_VIMGOLF_REQUIRED_IDS` when an override also needs a fixed
+required set.
+
+`vimgolf-run` enters the pinned Nix development environment, rejects a Kakoune
+revision mismatch, and executes both admitted editors against separate isolated
+copies.  Selection-first events are decoded as data and delivered by one
+`execute-kbd-macro` call through the real command loop; command resolution is
+audited so the sequence cannot leave the shipped modal grammar.  A timeout,
+editor error, or byte mismatch is retained in the case record and makes the
+command fail only after the complete report.  The runner deliberately labels
+both oracles `final-bytes-only`: it qualifies exact output bytes but does not
+certify selections, direction, primary identity, registers, history, undo, or
+minimality.  Reports contain IDs, statuses, counts, and fixture hashes, not
+fixture or register payloads.
+
+The first admitted selection-first case is `4d716c76919202611400002b`, executed
+as `M-7 C i C-r # . SPC <escape>` in eight events.  The manifest now admits all
+17 external challenges whose pinned Kakoune command uses register replay: thirteen `#`
+register cases, one `.` source-selection case, and three quote-register cases.
+Twelve alignment challenges are also admitted, covering `=`, `,`, repeated
+same-line `&&` selections, and an alignment followed by preserved-selection
+insertion, aligned two-column names, and backward-cursor alignment of C
+parameter declarations, split Ruby keyword arguments, and aligned bilingual
+vocabulary columns after removing numeric prefixes, plus zero-filled numeric
+fields derived from generated alignment padding.  The new alignment evidence
+also includes three regexp-defined table columns and a selected-word-end case
+that combines captured register vectors with subset spacing.
+Two further formatting cases cover fixed operator spacing with quoted-TAB
+prompt payloads and selection-local splitting of Ruby attribute lists.
+Fifteen challenges from the pinned split/join tranche are also admitted.  They
+cover line filtering and deletion, counted register-vector duplication, fixed
+delimiters, CSV/list reconstruction, repeated header-vector movement, and
+structural fold-marker insertion.  Capture-template and typed-vector challenges
+are also admitted.  Capture cases use `M-R` to rebuild complete selections from
+Emacs regexp captures; reshape cases use `M-t` to transpose, zip, group,
+stable-sort, or cyclically permute package-owned vector data.  Neither evaluates
+code.  Every admitted case passes exact final bytes under both runners; the remaining 134
+challenges are explicitly unsupported.  Several translations are
+intentionally longer than the pinned Kakoune solution and establish capability
+only, not command-golf minimality or parity.  The synthetic schema,
+command-loop, mismatch, error, named-payload-token, and privacy tests are wired
+into the canonical `make test` / `make check` paths and the Nix command-golf
+check without depending on the external corpus.
+
+The previously unsupported pinned commands containing `&` were also probed as
+a tranche.  Nine are now admitted.  Four more are exact-byte reachable only
+through long target-specific reconstruction sequences and remain unsupported
+because they add little reusable grammar evidence (`4d1aa1d9b8cb34093200039f`,
+`4fe354e8f73248000100002d`, `537a553282aa3e000222048a`, and
+`4fbf8e303be58b0001000024`).  Of the other four, the Fibonacci grid
+`5123331bb2bc340002000003` is now admitted through materializing display-column
+projection and a signed-column staircase. `4d22038df74d0b11490000fb` is admitted
+by projecting a 20-cell row, reversing source character vectors with data-only
+reshape, and swapping mirrored glyphs. The remaining gaps require
+capture-template replacement or structural iteration
+(`5d745ea09a72d600095eb7b0` and `4e7dedb4f447090001000002`).
+
+`4fcd8dc2ff37f20001000020` is admitted through source-column capture,
+reordering, and pairwise paste; its target rows are not retyped.
+Counted line creation plus the one-based index register admits
+`4d1cc35a35b40650b800043a` and `5c4d042acfafb4000c9f06c2`. The data-only
+numeric sequence register admits `54a480bb5db1600002939b54` from the four
+source placeholder runs with start 10000 and step 1.
+Logical-line stride projection admits `4d1a71c0b8cb34093200010b`: indices are
+generated once, then 3-line and 5-line projections derive Fizz and Buzz labels.
+Cyclic typed-vector permutation admits `50d0d80eaa503f000200001b` and
+`56d70389bbbe462aff01d42a`; both rotate regexp-selected source values and paste
+them pairwise without target literals or output reconstruction.
+Raw matching-pair selection admits `5526aef5814f89118e00f23c`: `)` selects the
+nested parenthesized source span, after which existing regexp, character-motion,
+case, and plural insertion primitives derive the final identifiers.
+
+The remaining 8 unsupported split/join challenges were classified without
+target-output retyping. Four require further capture-template replacement or structural
+iteration; one requires width-aware paragraph reflow; one needs
+syntax-aware delimiter repair; and two are intent-dependent semantic rewrites.
+Three additional capture-template translations reached exact final bytes but
+remain unsupported because their target-specific reconstructions add little
+durable grammar evidence: `5d745ea09a72d600095eb7b0` (996 events),
+`5ed1805d1e2d61000670078f` (649), and
+`4e31627b74ab580001000007` (1184).
 
 ## Corpus maintenance
 

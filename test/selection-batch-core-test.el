@@ -1072,6 +1072,68 @@
                       (selection-batch-transform-find-character
                        snapshot ?x 'backward t nil)))))))
 
+(ert-deftest selection-batch-match-pair-supports-all-raw-delimiter-families ()
+  (selection-batch-test--with-buffer "(){}[]<>"
+    (let ((snapshot
+           (selection-batch-test--snapshot
+            (current-buffer) '((p 1 1) (b 3 3) (s 5 5) (a 7 7)) 's)))
+      (should
+       (equal '((p 1 3) (b 3 5) (s 5 7) (a 7 9))
+              (selection-batch-test--triples
+               (selection-batch-transform-match-pair
+                snapshot 'forward nil)))))))
+
+(ert-deftest selection-batch-match-pair-is-nested-raw-and-directional ()
+  (selection-batch-test--with-buffer "x \"(a(b)c)\" y"
+    (let ((forward
+           (selection-batch-test--snapshot
+            (current-buffer) '((id 1 1)) 'id))
+          (backward
+           (selection-batch-test--snapshot
+            (current-buffer) '((id 14 14)) 'id)))
+      ;; Delimiters inside strings remain structural, matching pinned Kakoune's
+      ;; raw codepoint scan rather than syntax-aware `scan-sexps'.
+      (should (equal '((id 4 11))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-match-pair
+                       forward 'forward nil))))
+      (should (equal '((id 11 4))
+                     (selection-batch-test--triples
+                      (selection-batch-transform-match-pair
+                       backward 'backward nil)))))))
+
+(ert-deftest selection-batch-match-pair-extend-and-plural-failure-are-atomic ()
+  (selection-batch-test--with-buffer "x(a) y"
+    (let ((snapshot
+           (selection-batch-test--snapshot
+            (current-buffer) '((ok 1 2) (missing 7 7)) 'missing)))
+      (should-error
+       (selection-batch-transform-match-pair snapshot 'forward t)
+       :type 'user-error)
+      (should (equal '((ok 1 2) (missing 7 7))
+                     (selection-batch-test--triples snapshot))))))
+
+(ert-deftest selection-batch-match-pair-extend-merges-inclusive-directions ()
+  (selection-batch-test--with-buffer "x (a) y"
+    (let ((source
+           (selection-batch-test--snapshot
+            (current-buffer) '((id 4 5)) 'id)))
+      ;; The one-character source is both forward and backward in Kakoune's
+      ;; inclusive model.  A closing delimiter produces a backward pair and
+      ;; raises the inclusive anchor before half-open conversion.
+      (should
+       (equal '((id 6 3))
+              (selection-batch-test--triples
+               (selection-batch-transform-match-pair
+                source 'forward t))))
+      ;; Searching backward first finds the opening delimiter, whose forward
+      ;; pair lowers the inclusive anchor.
+      (should
+       (equal '((id 3 6))
+              (selection-batch-test--triples
+               (selection-batch-transform-match-pair
+                source 'backward t)))))))
+
 (ert-deftest selection-batch-find-character-is-atomic-for-missing-plural-target ()
   (selection-batch-test--with-buffer "x--x"
     (let* ((snapshot (selection-batch-test--snapshot

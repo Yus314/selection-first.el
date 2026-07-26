@@ -46,6 +46,7 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `M-r` | repeat the exact last successful regexp search |
 | `t` / `s` | move each cursor to previous / next logical line |
 | `D` / `N`, `T` / `S` | extend character / line selections |
+| `C` / `M-C` | duplicate selections on following / preceding valid logical lines |
 | `b` / `w`, `B` / `W` | previous / next word boundary, move/extend |
 | `h` / `e`, `H` / `E` | select / extend to logical line beginning / end |
 | `v` / `V` | whole logical line excluding / including its newline |
@@ -54,6 +55,8 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `M-o` | repeat the last successful position-free object selection |
 | `%` | accessible buffer |
 | `;` | reverse anchor and cursor |
+| `)` / `(` | select the next / previous raw nested matching delimiter pair |
+| `M-)` / `M-(` | extend through the next / previous raw nested matching pair |
 | `M-;` | collapse every selection to its unique directed cursor |
 | `,` / `M-,` | keep only / drop the primary selection |
 | `]` / `[` | rotate primary to next / previous ordered selection, with wrap |
@@ -64,14 +67,18 @@ A minimal `use-package` example is in [`examples/minimal-init.el`](examples/mini
 | `M-s` / `M-S` | select regexp matches within / split by regexp within every selection |
 | `M-k` / `M-K` | keep / drop selections matching a regexp |
 | `SPC k` / `SPC d` | keep / drop selections matching a regexp |
+| `C-M-c` / `C-M-S-c` | project onto following / preceding lines, materializing short-line spaces |
+| `C-M-n` / `C-M-p` | prompted signed-column-step projection onto following / preceding lines |
 | `p` / `M-p` | atomic non-yanking delete / typed-vector yank-and-delete |
-| `r` / `R` | fixed replacement / prompted per-character replacement |
+| `r` / `R` / `M-R` | fixed replacement / prompted per-character replacement / full-selection regexp capture-template replacement |
 | `U` / `M-l` / `M-c` / `~` | uppercase / lowercase / capitalize / swap case atomically |
 | `x` / `y` | vector copy / replacing broadcast-or-pairwise paste |
 | `M-y` / `Y` | paste vector before / after selections without replacement |
+| `M-t` | reshape, stable-sort, or cyclically permute typed vectors with data-only shape syntax |
 | `M-i` / `M-a` | fixed insertion at containing line beginnings / ends |
-| `O` / `o` | open empty lines above / below containing lines |
+| `O` / `o` | open counted empty lines above / below containing lines |
 | `_` / `J` | trim surrounding selected whitespace / join selected lines |
+| `&` | align directed cursor characters by same-line spatial ordinal |
 | `<` / `>` | unindent / indent containing lines by two columns |
 | `c` | delete selections and enter interactive insertion |
 | `I` / `A` | fixed insertion before / after every selection |
@@ -125,8 +132,14 @@ in `input.file`, pressing `c`, and typing `out` produces `output.file`.
 Printable
 committed characters, multi-character strings supplied through
 `selection-first-batch-insert-string`, Return, backward delete, and forward
-delete each become one immutable, rollback-safe plan. Escape completes the
-episode and publishes its position-free typed repeat recipe. `C-g` returns to
+delete each become one immutable, rollback-safe plan. During plural insertion,
+`C-r #` inserts one-based selection indices, `C-r .` inserts the source
+selection contents pairwise, `C-r n` prompts for a data-only
+`START[:STEP[:WIDTH]]` numeric sequence, and `C-r "` broadcasts or pairs the typed vector
+register. These are typed data intents, not per-selection command replay, and
+are included in the episode's position-free semantic repeat. Escape completes the
+episode and publishes its position-free typed repeat recipe; `M-RET` is the
+explicit non-timeout commit key for command macros. `C-g` returns to
 normal state without collapsing the plural session but deliberately keeps the
 previous repeat recipe; already committed text remains undoable. The MVP deliberately does
 not emulate abbrev, electric-pair, auto-fill, CAPF, snippets, or IME preedit.
@@ -166,13 +179,15 @@ make smoke
 make golf                    # JSONL report; required gaps stay visible
 make command-golf            # CI metric gate; fails only on positive executable deltas
 make command-golf-table      # human table on stdout (never mixed with JSONL)
+make vimgolf-inventory       # JSONL inventory of ~/golf; no editor execution
+make vimgolf-run             # run ~/golf against the pinned Kakoune baseline
 ./scripts/command-golf.sh --strict  # release gate; expected exit 1 at checkpoint
 nix flake check path:.
 ```
 
 The command-golf task inventory and pinned Kakoune runner are documented in
 [`docs/command-golf.md`](docs/command-golf.md). At the current checkpoint the
-corpus contains 86 requirements: 44 are specified/executable and 42 remain
+corpus contains 88 requirements: 46 are specified/executable and 42 remain
 provisional. All executable cases run in both editors against the pinned
 Kakoune baseline and currently have zero positive event-count deltas. The JSONL
 summary reports the efficiency metric separately from the incomplete parity
@@ -180,6 +195,17 @@ claim: the metric gate passes, while provisional requirements keep the release
 claim blocked. Strict mode therefore intentionally exits 1. This is not a
 parity claim. Neither mode loads personal Kakoune configuration, and all
 manifests and reports are written under a temporary directory.
+
+The optional `vimgolf-*` targets inspect the external corpus selected by
+`GOLF_DIR` (default `~/golf`) without making it a repository or Nix-check input.
+They emit no fixture, expected-output, or command payloads: case records contain
+only IDs, SHA-256 identities, event accounting, comparator status, and an
+explicit supported or unsupported selection-first result.  The common mapped `<space> q`
+save/exit suffix is reported separately from edit events; its fixture mapping
+sets Kakoune's buffer-local `finaleol` to `present`, matching the corpus whose
+expected outputs all end in a newline.  `vimgolf-run` uses
+the same pinned Kakoune revision as command golf, checks final bytes, and exits
+nonzero if any baseline case fails; final-byte success is not full-state parity.
 
 The benchmark gates are regression guards, not cross-machine latency promises.
 The pure-transform threshold uses process CPU time so concurrent Nix checks do

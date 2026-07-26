@@ -29,7 +29,7 @@
    :tie-break index))
 
 (defun selection-batch-plan-test--plan
-    (source edits result-triples &optional primary register-update recipe)
+    (source edits result-triples &optional primary register-update recipe provenance)
   (selection-batch-plan-create
    :buffer (selection-batch-snapshot-buffer source)
    :source-buffer-tick (selection-batch-snapshot-buffer-tick source)
@@ -38,6 +38,7 @@
    :edits (vconcat edits)
    :register-update (or register-update selection-batch-no-update)
    :recipe (or recipe selection-batch-no-update)
+   :result-provenance provenance
    :result-policy
    (selection-batch-snapshot-create
     :buffer (selection-batch-snapshot-buffer source)
@@ -144,6 +145,172 @@
       (should-error (selection-batch-validate-plan outside source) :type 'user-error)
       (insert "!")
       (should-error (selection-batch-validate-plan valid) :type 'user-error))))
+
+(ert-deftest selection-batch-plan-allows-many-padding-edits-and-derived-results ()
+  (selection-batch-plan-test--with-session "ab\nc\n" '((a 1 2)) 'a
+    (let* ((source (selection-batch-current-snapshot))
+           (result (selection-batch-plan-test--selection 'a 1 2))
+           (edits
+            (list
+             (selection-batch-edit-create
+              :selection-id 'a :logical-index 0 :beginning 3 :end 3
+              :replacement " " :result result :tie-break 0)
+             (selection-batch-edit-create
+              :selection-id 'a :logical-index 0 :beginning 5 :end 5
+              :replacement "  " :result result :tie-break 1)))
+           (plan (selection-batch-plan-test--plan
+                  source edits '((a 1 2) (projected 5 6)) 'projected nil
+                  (selection-batch-recipe-create
+                   :operator 'project-lines :arguments '(following 1 0)
+                   :cardinality-policy '(derived-per-selection :maximum 1))
+                  [(0 . retained) (0 . derived)])))
+      (should (eq plan (selection-batch-validate-plan plan source)))
+      (selection-batch-apply-plan plan)
+      (should (equal "ab \nc  \n" (buffer-string)))
+      (should (equal '((a 1 2) (projected 5 6))
+                     (selection-batch-plan-test--triples
+                      (selection-batch-current-snapshot)))))))
+
+(ert-deftest selection-batch-plan-rejects-shared-index-with-different-result ()
+  (selection-batch-plan-test--with-session "ab" '((a 1 2) (b 2 3)) 'a
+    (let* ((source (selection-batch-current-snapshot))
+           (plan
+            (selection-batch-plan-test--plan
+             source
+             (list (selection-batch-plan-test--edit 'a 0 1 1 " " 1 2)
+                   (selection-batch-plan-test--edit 'b 0 3 3 " " 2 3))
+             '((a 1 2) (b 2 3)))))
+      (should-error (selection-batch-validate-plan plan source)
+                    :type 'user-error))))
+
+(ert-deftest selection-batch-plan-rejects-unproven-derived-result ()
+  (selection-batch-plan-test--with-session "ab" '((a 1 2)) 'a
+    (let* ((source (selection-batch-current-snapshot))
+           (result (selection-batch-plan-test--selection 'a 1 2))
+           (plan
+            (selection-batch-plan-test--plan
+             source
+             (list (selection-batch-edit-create
+                    :selection-id 'a :logical-index 0 :beginning 1 :end 1
+                    :replacement "" :result result :tie-break 0))
+             '((a 1 2) (unproven 2 3)))))
+      (should-error (selection-batch-validate-plan plan source)
+                    :type 'user-error))))
+
+(ert-deftest selection-batch-plan-derived-provenance-covers-every-source ()
+  (selection-batch-plan-test--with-session "ab" '((a 1 2) (b 2 3)) 'a
+    (let* ((source (selection-batch-current-snapshot))
+           (result (selection-batch-plan-test--selection 'a 1 2))
+           (plan
+            (selection-batch-plan-test--plan
+             source
+             (list (selection-batch-edit-create
+                    :selection-id 'a :logical-index 0 :beginning 1 :end 1
+                    :replacement "" :result result :tie-break 0))
+             '((a 1 2) (derived 2 3)) 'a nil
+             (selection-batch-recipe-create
+              :operator 'project-lines :arguments '(following 1 0)
+              :cardinality-policy '(derived-per-selection :maximum 1))
+             [(0 . retained) (0 . derived)])))
+      (should-error (selection-batch-validate-plan plan source)
+                    :type 'user-error))))
+
+(ert-deftest selection-batch-plan-rejects-moved-retained-provenance ()
+  (selection-batch-plan-test--with-session "abc" '((a 1 2)) 'a
+    (let* ((source (selection-batch-current-snapshot))
+           (moved (selection-batch-plan-test--selection 'a 2 3))
+           (plan
+            (selection-batch-plan-test--plan
+             source
+             (list (selection-batch-edit-create
+                    :selection-id 'a :logical-index 0 :beginning 3 :end 3
+                    :replacement "" :result moved :tie-break 0))
+             '((a 2 3)) 'a nil
+             (selection-batch-recipe-create
+              :operator 'project-lines :arguments '(following 1 0)
+              :cardinality-policy '(derived-per-selection :maximum 1))
+             [(0 . retained)])))
+      (should-error (selection-batch-validate-plan plan source)
+                    :type 'user-error))))
+
+(ert-deftest selection-batch-plan-rejects-excess-derived-cardinality ()
+  (selection-batch-plan-test--with-session "abc" '((a 1 2)) 'a
+    (let* ((source (selection-batch-current-snapshot))
+           (retained (selection-batch-plan-test--selection 'a 1 2))
+           (plan
+            (selection-batch-plan-test--plan
+             source
+             (list (selection-batch-edit-create
+                    :selection-id 'a :logical-index 0 :beginning 1 :end 1
+                    :replacement "" :result retained :tie-break 0))
+             '((a 1 2) (derived-1 2 3) (derived-2 3 4)) 'a nil
+             (selection-batch-recipe-create
+              :operator 'project-lines :arguments '(following 1 0)
+              :cardinality-policy '(derived-per-selection :maximum 1))
+             [(0 . retained) (0 . derived) (0 . derived)])))
+      (should-error (selection-batch-validate-plan plan source)
+                    :type 'user-error))))
+
+(ert-deftest selection-batch-plan-allows-marker-mapped-retained-shift ()
+  (selection-batch-plan-test--with-session "xxa" '((a 3 4)) 'a
+    (let* ((source (selection-batch-current-snapshot))
+           (shifted (selection-batch-plan-test--selection 'a 4 5))
+           (plan
+            (selection-batch-plan-test--plan
+             source
+             (list (selection-batch-edit-create
+                    :selection-id 'a :logical-index 0 :beginning 1 :end 1
+                    :replacement "Z" :result shifted :tie-break 0))
+             '((a 4 5)) 'a nil
+             (selection-batch-recipe-create
+              :operator 'project-lines :arguments '(following 1 0)
+              :cardinality-policy '(derived-per-selection :maximum 1))
+             [(0 . retained)])))
+      (should (eq plan (selection-batch-validate-plan plan source))))))
+
+(ert-deftest selection-batch-plan-position-mapping-matches-marker-boundaries ()
+  (let ((replacement
+         (vector
+          (selection-batch-edit-create
+           :selection-id 'a :logical-index 0 :beginning 2 :end 4
+           :replacement "XYZ" :result nil :tie-break 0)))
+        (insertion
+         (vector
+          (selection-batch-edit-create
+           :selection-id 'a :logical-index 0 :beginning 2 :end 2
+           :replacement "XYZ" :result nil :tie-break 0))))
+    (should (equal '(1 2 2 2 6)
+                   (mapcar (lambda (position)
+                             (selection-batch--position-after-edits
+                              position replacement))
+                           '(1 2 3 4 5))))
+    (should (equal '(2 6)
+                   (mapcar (lambda (position)
+                             (selection-batch--position-after-edits
+                              position insertion))
+                           '(2 3))))))
+
+(ert-deftest selection-batch-plan-indexed-position-map-matches-mixed-boundaries ()
+  (let* ((edits
+          (vconcat
+           (cl-loop for (beginning end replacement) in
+                    '((9 9 "zz") (6 9 "Q") (5 5 "XX")
+                      (2 5 "YYY") (1 1 "!"))
+                    for index from 0
+                    collect
+                    (selection-batch-edit-create
+                     :selection-id index :logical-index index
+                     :beginning beginning :end end :replacement replacement
+                     :result nil :tie-break index))))
+         (map (selection-batch--build-position-map edits)))
+    ;; Adjacent replacement ends, insertions exactly at boundaries, and points
+    ;; inside replaced ranges all retain insertion-type=nil marker semantics.
+    (should
+     (equal '(1 3 3 3 3 9 9 9 9 13 14 15)
+            (cl-loop for position from 1 to 12
+                     collect
+                     (selection-batch--position-after-edits
+                      position edits map))))))
 
 (ert-deftest selection-batch-plan-rejects-generation-and-narrowing-staleness ()
   (selection-batch-plan-test--with-session "abcdef" '((a 2 3)) 'a

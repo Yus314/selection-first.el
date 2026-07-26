@@ -1,4 +1,7 @@
-.PHONY: test compile benchmark smoke golf command-golf command-golf-table check
+.PHONY: test compile benchmark smoke golf command-golf command-golf-table \
+	vimgolf-corpus-test vimgolf-inventory vimgolf-run check
+
+GOLF_DIR ?= $(HOME)/golf
 
 test:
 	./scripts/test.sh
@@ -21,4 +24,13 @@ command-golf:
 command-golf-table:
 	./scripts/command-golf.sh --table
 
-check: test compile smoke benchmark command-golf
+vimgolf-corpus-test:
+	bash test/vimgolf-corpus-test.sh
+
+vimgolf-inventory:
+	bash scripts/vimgolf-corpus.sh --inventory "$(GOLF_DIR)"
+
+vimgolf-run:
+	bash scripts/vimgolf-corpus.sh --run "$(GOLF_DIR)"
+
+check: test compile smoke benchmark command-golf vimgolf-corpus-test

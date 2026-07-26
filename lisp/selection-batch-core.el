@@ -972,6 +972,22 @@ The final line is included even when it has no terminating newline."
      :selections (selection-batch--copy-selections
                   (selection-batch-provider-result-selections result)))))
 
+(defun selection-batch-provider-snapshot-in-context (result source)
+  "Convert provider RESULT using exactly SOURCE's validated immutable context."
+  (unless (selection-batch-snapshot-p source)
+    (signal 'wrong-type-argument (list 'selection-batch-snapshot source)))
+  (unless (> (length (selection-batch-provider-result-selections result)) 0)
+    (user-error "Provider found no selections"))
+  (selection-batch--assert-readable-snapshot-context source)
+  (selection-batch--snapshot-create
+   :buffer (selection-batch-snapshot-buffer source)
+   :buffer-tick (selection-batch-snapshot-buffer-tick source)
+   :generation (selection-batch-snapshot-generation source)
+   :primary-id (selection-batch-provider-result-primary-id result)
+   :narrowing (copy-tree (selection-batch-snapshot-narrowing source))
+   :selections (selection-batch--copy-selections
+                (selection-batch-provider-result-selections result))))
+
 (defun selection-batch-use-provider (provider &rest arguments)
   "Run PROVIDER with ARGUMENTS and install its nonempty discovery result."
   (let* ((result (apply provider arguments))
@@ -1318,6 +1334,139 @@ except at MAXIMUM where they denote the preceding accessible character."
      ((< cursor maximum) cursor)
      ((> cursor minimum) (1- cursor))
      (t (user-error "Cannot find from an empty accessible buffer")))))
+
+(defconst selection-batch--matching-pairs
+  '((?\( . ?\)) (?\{ . ?\}) (?\[ . ?\]) (?< . ?>))
+  "Raw codepoint pairs used by matching-pair selection motions.")
+
+(defconst selection-batch--matching-pair-regexp "[][(){}<>]"
+  "Regexp matching one raw matching-pair codepoint.")
+
+(defun selection-batch--find-matching-delimiter (position direction)
+  "Find the first delimiter at POSITION or onward in DIRECTION."
+  (save-excursion
+    (if (eq direction 'forward)
+        (progn
+          (goto-char position)
+          (when (re-search-forward selection-batch--matching-pair-regexp nil t)
+            (match-beginning 0)))
+      (goto-char (1+ position))
+      (when (re-search-backward selection-batch--matching-pair-regexp nil t)
+        (match-beginning 0)))))
+
+(defun selection-batch--matching-pair-position (position)
+  "Return the raw nested pair position matching delimiter at POSITION."
+  (let* ((character (char-after position))
+         (opening-pair (assq character selection-batch--matching-pairs))
+         (closing-pair (rassq character selection-batch--matching-pairs))
+         (opening (if opening-pair character (car closing-pair)))
+         (closing (if opening-pair (cdr opening-pair) character))
+         (depth 0))
+    (unless (or opening-pair closing-pair)
+      (user-error "Character at matching-pair start is not a delimiter"))
+    (if opening-pair
+        (catch 'matched
+          (save-excursion
+            (goto-char position)
+            (while (re-search-forward
+                    selection-batch--matching-pair-regexp nil t)
+              (let ((candidate (match-beginning 0))
+                    (found (char-after (match-beginning 0))))
+                (cond
+                 ((eq found opening) (setq depth (1+ depth)))
+                 ((eq found closing)
+                  (setq depth (1- depth))
+                  (when (zerop depth) (throw 'matched candidate))))))
+            nil))
+        (catch 'matched
+          (save-excursion
+            (goto-char (1+ position))
+            (while (re-search-backward
+                    selection-batch--matching-pair-regexp nil t)
+              (let ((candidate (match-beginning 0))
+                    (found (char-after (match-beginning 0))))
+                (cond
+                 ((eq found closing) (setq depth (1+ depth)))
+                 ((eq found opening)
+                  (setq depth (1- depth))
+                  (when (zerop depth) (throw 'matched candidate))))))
+            nil)))))
+
+(defun selection-batch-transform-match-pair (snapshot direction extend)
+  "Select raw matching-pair spans from every directed cursor in SNAPSHOT.
+DIRECTION is `forward' or `backward' and includes the current cursor character
+when searching for the first delimiter.  Matching counts nesting only for that
+delimiter family, including delimiters inside strings and comments.  When
+EXTEND is non-nil, retain each source anchor.  Reject any missing, unmatched,
+duplicate, or overlapping result atomically."
+  (unless (memq direction '(forward backward))
+    (user-error "Unknown matching-pair direction: %S" direction))
+  (selection-batch--assert-readable-snapshot-context snapshot)
+  (with-current-buffer (selection-batch-snapshot-buffer snapshot)
+    (let* ((minimum (point-min))
+           (maximum (point-max))
+           (candidate
+            (selection-batch--map-transform
+             snapshot
+             (lambda (selection)
+               (let* ((current
+                       (selection-batch--directed-character-position
+                        selection minimum maximum))
+                      (delimiter
+                       (selection-batch--find-matching-delimiter
+                        current direction))
+                      match result-anchor result-cursor)
+                 (unless delimiter
+                   (user-error
+                    "No matching-pair delimiter was found %s from every selection"
+                    direction))
+                 (setq match
+                       (selection-batch--matching-pair-position delimiter))
+                 (unless match
+                   (user-error "A matching-pair delimiter is unclosed"))
+                 (if (not extend)
+                     (setq result-anchor
+                           (if (< delimiter match) delimiter (1+ delimiter))
+                           result-cursor
+                           (if (< delimiter match) (1+ match) match))
+                   ;; Pinned Kakoune extends by merging inclusive selections,
+                   ;; not by retaining the half-open anchor verbatim.  Convert
+                   ;; the source to inclusive coordinates, apply
+                   ;; merge_selections, then convert the result back.
+                   (let* ((source-anchor
+                           (selection-batch-snapshot-selection-anchor selection))
+                          (source-cursor
+                           (selection-batch-snapshot-selection-cursor selection))
+                          (empty (= source-anchor source-cursor))
+                          (source-forward (> source-cursor source-anchor))
+                          (inclusive-anchor
+                           (cond (empty current)
+                                 (source-forward source-anchor)
+                                 (t (1- source-anchor))))
+                          (inclusive-cursor
+                           (cond (empty current)
+                                 (source-forward (1- source-cursor))
+                                 (t source-cursor)))
+                          (merged-anchor inclusive-anchor))
+                     (when (and (>= inclusive-cursor inclusive-anchor)
+                                (> match delimiter))
+                       (setq merged-anchor (min merged-anchor delimiter)))
+                     (when (and (<= inclusive-cursor inclusive-anchor)
+                                (< match delimiter))
+                       (setq merged-anchor (max merged-anchor delimiter)))
+                     (if (>= match merged-anchor)
+                         (setq result-anchor merged-anchor
+                               result-cursor (1+ match))
+                       (setq result-anchor (1+ merged-anchor)
+                             result-cursor match))))
+                 (selection-batch-snapshot-selection-create
+                  :id (selection-batch-snapshot-selection-id selection)
+                  :anchor result-anchor :cursor result-cursor)))))
+           (normalization (selection-batch-normalize candidate 'reject)))
+      (when (plist-get (selection-batch-normalization-diagnostics normalization)
+                       :duplicate-ids)
+        (user-error "Matching-pair motion would create duplicate selections"))
+      (selection-batch-normalization-snapshot normalization))))
 
 (defun selection-batch-transform-find-character
     (snapshot character direction inclusive extend &optional count)

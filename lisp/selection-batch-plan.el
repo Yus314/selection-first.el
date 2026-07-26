@@ -53,6 +53,7 @@
   (source-narrowing nil :read-only t)
   (edits nil :read-only t)
   (result-policy nil :read-only t)
+  (result-provenance nil :read-only t)
   (register-update selection-batch-no-update :read-only t)
   (recipe selection-batch-no-update :read-only t))
 
@@ -427,7 +428,8 @@ of the graph, as are text properties and hash-table keys."
 
 (cl-defun selection-batch-plan-create
     (&key buffer source-buffer-tick source-generation source-narrowing edits
-          result-policy (register-update selection-batch-no-update)
+          result-policy result-provenance
+          (register-update selection-batch-no-update)
           (recipe selection-batch-no-update) edits-ordered-p)
   "Create an immutable plan with copied edits in deterministic apply order."
   (let ((copied (mapcar #'selection-batch--copy-edit (append edits nil))))
@@ -443,6 +445,7 @@ of the graph, as are text properties and hash-table keys."
                          copied
                        (sort copied #'selection-batch--edit-before-p)))
      :result-policy (selection-batch--copy-result-snapshot result-policy)
+     :result-provenance (selection-batch--plan-copy-value result-provenance)
      :register-update (selection-batch--plan-copy-value register-update)
      :recipe (selection-batch--plan-copy-value recipe))))
 
@@ -459,6 +462,9 @@ of the graph, as are text properties and hash-table keys."
 (defun selection-batch-plan-result-policy (plan)
   (selection-batch--copy-result-snapshot
    (selection-batch--plan-result-policy plan)))
+(defun selection-batch-plan-result-provenance (plan)
+  (selection-batch--plan-copy-value
+   (selection-batch--plan-result-provenance plan)))
 (defun selection-batch-plan-register-update (plan)
   (selection-batch--plan-copy-value (selection-batch--plan-register-update plan)))
 (defun selection-batch-plan-recipe (plan)
@@ -505,36 +511,225 @@ interior collides; insertion at its end is adjacent and is allowed."
      ((= rb re) (and (<= lb rb) (< rb le)))
      (t (and (< lb re) (< rb le))))))
 
+(defun selection-batch--validate-result-set (selections reject-collisions-p)
+  "Reject duplicate identities in SELECTIONS.
+When REJECT-COLLISIONS-P is non-nil, also reject duplicate ranges and overlap."
+  (let ((ids (make-hash-table :test #'equal))
+        (ordered
+         (sort (append selections nil)
+               (lambda (left right)
+                 (let ((lb (selection-batch-selection-beginning left))
+                       (rb (selection-batch-selection-beginning right)))
+                   (if (= lb rb)
+                       (< (selection-batch-selection-end left)
+                          (selection-batch-selection-end right))
+                     (< lb rb)))))))
+    (dolist (selection ordered)
+      (let ((id (selection-batch-snapshot-selection-id selection)))
+        (when (gethash id ids)
+          (user-error "Result selection ID %S is duplicated" id))
+        (puthash id t ids)))
+    (cl-loop for left on ordered while (cdr left)
+             for first = (car left) for second = (cadr left)
+             when (and reject-collisions-p
+                       (or (and (= (selection-batch-selection-beginning first)
+                                   (selection-batch-selection-beginning second))
+                                (= (selection-batch-selection-end first)
+                                   (selection-batch-selection-end second)))
+                           (selection-batch--overlap-p first second)))
+             do (user-error "Result selections %S and %S collide"
+                            (selection-batch-snapshot-selection-id first)
+                            (selection-batch-snapshot-selection-id second)))))
+
+(cl-defstruct (selection-batch--position-map
+               (:constructor selection-batch--position-map-create))
+  "Indexed marker-compatible source-to-result coordinate map."
+  thresholds prefix-deltas range-beginnings range-ends range-values)
+
+(defun selection-batch--rightmost-less-than (vector value)
+  "Return the greatest index in sorted VECTOR whose element is below VALUE."
+  (let ((low 0) (high (length vector)) result)
+    (while (< low high)
+      (let ((middle (/ (+ low high) 2)))
+        (if (< (aref vector middle) value)
+            (setq result middle low (1+ middle))
+          (setq high middle))))
+    result))
+
+(defun selection-batch--build-position-map (edits)
+  "Build an indexed marker-compatible coordinate map for descending EDITS."
+  (let ((ascending (reverse (append edits nil)))
+        thresholds prefix-deltas range-beginnings range-ends range-values
+        (total-delta 0) last-threshold (last-threshold-delta 0)
+        last-range-end last-range-value)
+    (dolist (edit ascending)
+      (let* ((beginning (selection-batch--edit-beginning edit))
+             (end (selection-batch--edit-end edit))
+             (insertion-p (= beginning end))
+             (replacement-length
+              (length (selection-batch--edit-replacement edit)))
+             (delta (- replacement-length (- end beginning)))
+             (threshold (if insertion-p beginning end)))
+        (unless insertion-p
+          (let ((mapped-beginning
+                 (if (and last-range-end (= last-range-end beginning))
+                     last-range-value
+                   (+ beginning total-delta
+                      (if (and last-threshold (= last-threshold beginning))
+                          (- last-threshold-delta)
+                        0)))))
+            (push beginning range-beginnings)
+            (push end range-ends)
+            (push mapped-beginning range-values)
+            (setq last-range-end end last-range-value mapped-beginning)))
+        (cl-incf total-delta delta)
+        (if (and last-threshold (= last-threshold threshold))
+            (progn
+              (cl-incf last-threshold-delta delta)
+              (setcar prefix-deltas total-delta))
+          (push threshold thresholds)
+          (push total-delta prefix-deltas)
+          (setq last-threshold threshold last-threshold-delta delta))))
+    (selection-batch--position-map-create
+     :thresholds (vconcat (nreverse thresholds))
+     :prefix-deltas (vconcat (nreverse prefix-deltas))
+     :range-beginnings (vconcat (nreverse range-beginnings))
+     :range-ends (vconcat (nreverse range-ends))
+     :range-values (vconcat (nreverse range-values)))))
+
+(defun selection-batch--position-after-edits (position edits &optional map)
+  "Map marker POSITION through descending source-coordinate EDITS.
+The mapping matches a marker with insertion type nil: it remains before an
+insertion at its position and collapses to the beginning of deleted text.
+Optional MAP reuses an index built by `selection-batch--build-position-map'."
+  (setq map (or map (selection-batch--build-position-map edits)))
+  (let* ((beginnings (selection-batch--position-map-range-beginnings map))
+         (range-index
+          (selection-batch--rightmost-less-than beginnings position)))
+    (if (and range-index
+             (<= position
+                 (aref (selection-batch--position-map-range-ends map)
+                       range-index)))
+        (aref (selection-batch--position-map-range-values map) range-index)
+      (let* ((thresholds (selection-batch--position-map-thresholds map))
+             (threshold-index
+              (selection-batch--rightmost-less-than thresholds position)))
+        (+ position
+           (if threshold-index
+               (aref (selection-batch--position-map-prefix-deltas map)
+                     threshold-index)
+             0))))))
+
 (defun selection-batch--validate-result (plan source expected-max)
   "Validate PLAN's explicit result against SOURCE and EXPECTED-MAX."
   (let* ((result (selection-batch--plan-result-policy plan))
          (source-selections (selection-batch-snapshot-selections source))
          (result-selections (selection-batch-snapshot-selections result))
          (edits (selection-batch--plan-edits plan))
+         (provenance (selection-batch--plan-result-provenance plan))
          (minimum (car (selection-batch--plan-source-narrowing plan)))
          (source-ids (make-hash-table :test #'equal)))
-    (dolist (selection (append source-selections nil))
-      (puthash (selection-batch-snapshot-selection-id selection) t source-ids))
+    (cl-loop for selection across source-selections for index from 0
+             do (puthash (selection-batch-snapshot-selection-id selection)
+                         index source-ids))
     (unless (and (eq (selection-batch-snapshot-buffer result)
                      (selection-batch--plan-buffer plan))
-                 (or (= (length result-selections) (length edits))
+                 (or (and provenance
+                          (> (length edits) 0)
+                          (= (length provenance) (length result-selections)))
+                     (= (length result-selections) (length edits))
                      (and (= (length edits) 0)
                           (not (eq (selection-batch--plan-register-update plan)
                                    selection-batch-no-update))
                           (equal source-selections result-selections))))
       (user-error "Plan edit/source/result cardinality mismatch"))
+    (selection-batch--validate-result-set result-selections provenance)
+    (when provenance
+      (let* ((retained (make-vector (length source-selections) nil))
+             (derived-counts (make-vector (length source-selections) 0))
+             (recipe (selection-batch--plan-recipe plan))
+             (cardinality
+              (and (selection-batch-recipe-p recipe)
+                   (selection-batch-recipe-cardinality-policy recipe)))
+             (derived-maximum
+              (pcase cardinality
+                (`(derived-per-selection :maximum ,maximum)
+                 (and (integerp maximum) (> maximum 0) maximum))))
+             (position-map (selection-batch--build-position-map edits)))
+        (unless (and (vectorp provenance) derived-maximum)
+          (user-error "Derived plan lacks an explicit cardinality contract"))
+        (cl-loop for declaration across provenance
+                 for result-selection across result-selections
+                 do
+                 (unless (and (consp declaration)
+                              (integerp (car declaration))
+                              (<= 0 (car declaration))
+                              (< (car declaration) (length source-selections))
+                              (memq (cdr declaration) '(retained derived)))
+                   (user-error "Invalid result provenance declaration"))
+                 (let* ((source-index (car declaration))
+                        (kind (cdr declaration))
+                        (source-selection (aref source-selections source-index))
+                        (result-id
+                         (selection-batch-snapshot-selection-id result-selection)))
+                   (unless (eq (selection-batch-selection-forward-p source-selection)
+                               (selection-batch-selection-forward-p result-selection))
+                     (user-error "Result direction disagrees with its source"))
+                   (if (eq kind 'retained)
+                       (progn
+                         (when (aref retained source-index)
+                           (user-error "Source %S is retained more than once"
+                                       (selection-batch-snapshot-selection-id
+                                        source-selection)))
+                         (unless (equal result-id
+                                        (selection-batch-snapshot-selection-id
+                                         source-selection))
+                           (user-error "Retained result changed source identity"))
+                         (unless
+                             (and
+                              (= (selection-batch-snapshot-selection-anchor
+                                  result-selection)
+                                 (selection-batch--position-after-edits
+                                  (selection-batch-snapshot-selection-anchor
+                                   source-selection)
+                                   edits position-map))
+                              (= (selection-batch-snapshot-selection-cursor
+                                  result-selection)
+                                 (selection-batch--position-after-edits
+                                  (selection-batch-snapshot-selection-cursor
+                                   source-selection)
+                                   edits position-map)))
+                           (user-error "Retained result moved independently of its source"))
+                         (aset retained source-index t))
+                    (when (gethash result-id source-ids)
+                      (user-error "Derived result reuses a source identity"))
+                    (cl-incf (aref derived-counts source-index)))))
+        (cl-loop for present across retained for index from 0
+                 unless present
+                 do (user-error "Source result %S is missing"
+                                (selection-batch-snapshot-selection-id
+                                 (aref source-selections index))))
+        (cl-loop for count across derived-counts for index from 0
+                 when (> count derived-maximum)
+                 do (user-error "Source result %S exceeds derived cardinality %d"
+                                (selection-batch-snapshot-selection-id
+                                 (aref source-selections index))
+                                derived-maximum))))
     (dolist (edit (append edits nil))
       (let* ((index (selection-batch--edit-logical-index edit))
              (id (selection-batch--edit-selection-id edit)))
         (unless (and (integerp index) (<= 0 index)
                      (< index (length result-selections)))
           (selection-batch--plan-error edit "invalid logical index"))
-        (unless (and (gethash id source-ids)
-                     (equal id (selection-batch-snapshot-selection-id
-                                (aref result-selections index)))
-                     (equal (selection-batch--edit-result edit)
-                            (aref result-selections index)))
-          (selection-batch--plan-error edit "source/result identity mismatch"))))
+        (let ((source-index (and provenance (car (aref provenance index)))))
+          (unless (and (gethash id source-ids)
+                       (or (and provenance
+                                (= source-index (gethash id source-ids)))
+                           (equal id (selection-batch-snapshot-selection-id
+                                      (aref result-selections index))))
+                       (equal (selection-batch--edit-result edit)
+                              (aref result-selections index)))
+            (selection-batch--plan-error edit "source/result identity mismatch")))))
     (dolist (selection (append result-selections nil))
       (unless (and (integerp (selection-batch-snapshot-selection-anchor selection))
                    (integerp (selection-batch-snapshot-selection-cursor selection))
@@ -575,9 +770,9 @@ Return PLAN without modifying text, markers, globals, history, or views."
                  (= (selection-batch--plan-source-generation plan)
                     (selection-batch--session-generation session)))
       (user-error "Selection generation changed after planning"))
-    (when buffer-read-only (user-error "Plan buffer is read-only"))
     (let ((minimum (point-min)) (maximum (point-max)) (delta 0)
           (edits (selection-batch--plan-edits plan))
+          (modifies-buffer nil)
           (seen-indices (make-hash-table :test #'eql)))
       (dolist (edit (append edits nil))
         (unless (and (integerp (selection-batch--edit-beginning edit))
@@ -592,14 +787,30 @@ Return PLAN without modifying text, markers, globals, history, or views."
         (unless (and (integerp (selection-batch--edit-tie-break edit))
                      (integerp (selection-batch--edit-logical-index edit)))
           (selection-batch--plan-error edit "tie-break/index is not an integer"))
-        (when (gethash (selection-batch--edit-logical-index edit) seen-indices)
-          (selection-batch--plan-error edit "logical index is duplicated"))
-        (puthash (selection-batch--edit-logical-index edit) t seen-indices)
-        (when (selection-batch--edit-read-only-p edit)
-          (selection-batch--plan-error edit "range has a read-only text property"))
+        (let* ((index (selection-batch--edit-logical-index edit))
+               (seen (gethash index seen-indices)))
+          (when (and seen
+                     (not (and
+                           (equal (selection-batch--edit-selection-id edit)
+                                  (selection-batch--edit-selection-id seen))
+                           (equal (selection-batch--edit-result edit)
+                                  (selection-batch--edit-result seen)))))
+            (selection-batch--plan-error
+             edit "logical index is shared by a different result"))
+          (puthash index edit seen-indices))
+        (let ((modifies
+               (or (< (selection-batch--edit-beginning edit)
+                      (selection-batch--edit-end edit))
+                   (> (length (selection-batch--edit-replacement edit)) 0))))
+          (when (and modifies (selection-batch--edit-read-only-p edit))
+            (selection-batch--plan-error
+             edit "range has a read-only text property"))
+          (setq modifies-buffer (or modifies-buffer modifies)))
         (cl-incf delta (- (length (selection-batch--edit-replacement edit))
                           (- (selection-batch--edit-end edit)
                              (selection-batch--edit-beginning edit)))))
+      (when (and buffer-read-only modifies-buffer)
+        (user-error "Plan buffer is read-only"))
       ;; PLAN stores edits by descending beginning.  Reverse once, then validate
       ;; all overlap and insertion/range collisions in one ordered interval pass.
       (let ((furthest-end minimum) active same-begin insert-at-begin)

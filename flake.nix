@@ -110,11 +110,12 @@
             export SELECTION_FIRST_GOLF_PINNED_ENV=1
             ${pkgs.bash}/bin/bash scripts/command-golf.sh --check > "$TMPDIR/report.jsonl"
             ${pkgs.jq}/bin/jq -e 'select(.type == "summary") |
-              .required_inventory == 86 and .specified == 44 and
+              .required_inventory == 88 and .specified == 46 and
               .provisional_requirements == 42 and .positive_deltas == 0 and
               .metric_gate == "pass" and .parity_claim == "blocked"' \
               "$TMPDIR/report.jsonl" >/dev/null
             ${pkgs.bash}/bin/bash test/kakoune-command-golf-negative.sh
+            ${pkgs.bash}/bin/bash test/vimgolf-corpus-test.sh
             touch "$out"
           '';
           installed =

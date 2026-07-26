@@ -37,7 +37,7 @@ The implemented DVP-oriented normal grammar is intentionally small:
 | gather | `SPC n` / `SPC p` | add next / previous unselected equal occurrence |
 | gather | `SPC a` | gather every occurrence equal to primary |
 | refine | `SPC k` / `SPC d` | keep / drop selections matching a regexp |
-| operate | `p` / `r` | atomic delete / fixed replace |
+| operate | `p` / `r` / `M-R` | atomic delete / fixed replace / full-selection regexp capture-template replace |
 | insert | `c` | delete selections and enter interactive insertion |
 | insert | `I` / `A` | fixed insertion before / after every selection |
 | repeat | `.` | repeat the last semantic recipe on the current selections |
@@ -57,12 +57,35 @@ macros, prefixes, aliases, prompts and error/quit behavior; plural sessions
 collapse before a valid native command runs, while singleton history is
 invalidated only after a native text change.
 
+Every canonical normal-state key is also present in the active transaction map,
+so a command can consume the plural SelectionSet produced by the previous
+command. Backend-owned `q`, `C-g`, and undo bindings retain their stronger
+teardown semantics. Unsupported native commands still cross the same collapse
+boundary rather than inheriting plural behavior accidentally.
+
 Logical-line motion keeps a display-column goal for each selection across a
 consecutive `t`/`s`/`T`/`S` run. Short lines clamp at end of line without
 inserting whitespace; moving on to a longer line restores the stored goal.
 Lowercase motion installs empty carets. If two plural cursors would clamp to the
 same target, or uppercase extension would create overlapping linear ranges, the
 whole command is rejected without changing the selection set.
+
+`C-M-c` and `C-M-S-c` retain each single-line source and project it onto a
+counted run of following or preceding lines. Endpoints use owner-buffer display
+columns. Short rows receive coalesced ASCII-space padding in the same immutable
+plan; tab or wide-glyph interior boundaries, multiline sources, read-only
+padding, stale context, and collisions fail atomically. Derived plans carry an
+explicit result-to-source provenance vector: every source is retained exactly
+once at its marker-mapped post-edit coordinates, every derived ID is unique,
+direction is inherited, and every result is covered by the declared
+`(derived-per-selection :maximum N)` cardinality policy. Duplicate or
+overlapping results are rejected before apply, and projections beyond BOF/EOF
+are omitted even when the final logical line has no terminating newline.
+`C-M-n` and `C-M-p` prompt once for
+`COLUMN_STEP[:LINE_STRIDE]`. Direction is
+preserved and primary moves to the farthest copy derived from the old primary.
+`O` and `o` likewise accept positive counts and insert all requested newlines in
+one plan and one undo unit.
 
 Word motion accepts only positive counts through the normal numeric-prefix
 route. Lowercase `b`/`w` replaces each source with a directed range from its old
@@ -124,6 +147,32 @@ entering native singleton insertion or plural `batch-insert`. Empty selections
 remain insertion carets. Overlap or coincident result carets are rejected before
 mutation. Thus selecting `in` in `input.file`, then typing `c out Escape`, yields
 `output.file`; one `u` restores the original text.
+
+`M-R` prompts once for an Emacs regexp and once for an Emacs `replace-match'
+template.  The regexp must match the complete text of every current selection;
+one partial or missing match rejects the entire batch before mutation.  Template
+references such as `\\&` and `\\1` are expanded independently from each
+selection's snapshot text.  No Lisp evaluation, register access, or cross-selection
+capture is provided.  The planner computes every replacement in the owner buffer
+without changing it, then commits one immutable edit plan.  Logical order, IDs,
+directions, and primary identity are retained, the replacement ranges remain
+selected, and `.` replans the same regexp/template against current selections.
+An empty regexp is rejected; an empty template is a valid atomic deletion.
+
+`M-t` transforms the package-owned typed text-vector register without changing
+buffer text, selections, selection history, text undo, or the semantic repeat
+recipe.  Shape `c:N` treats the input as N equal column-major blocks and
+transposes them into rows; `r:N` groups each consecutive N values as one row.
+The row template accepts only `$1` through `$N` and `$$` for a literal dollar.
+Sort shapes `s:n:a` / `s:n:d` perform stable strict-integer ascending /
+descending sort, while `s:l:a` / `s:l:d` perform stable lexical sort.  Sort
+shapes preserve cardinality and use no row-template prompt.  Duplicate keys
+retain source order and the result primary follows the original primary value.
+The vector length must be divisible by N for row transforms.  Invalid shape, cardinality,
+placeholder, prompt quit, or watcher failure leaves the prior register and all
+editor state unchanged.  The result primary is the row containing the source
+primary value, text properties are preserved, and no template form can evaluate
+Lisp or access buffers, files, registers, or sibling state.
 
 Printable committed input, Return, backward deletion of one character, and
 forward deletion of one character are selection-first intents. Each intent is
